@@ -77,7 +77,7 @@ class TagEditorDialog(Gtk.Dialog):
             row += 1
 
         # Year, genre
-        self._add_row(grid, row, "year", self._entry(field="year", width=6),
+        self._add_row(grid, row, "year", self._entry(field="year", width=11),
                       expand=False)
         row += 1
         genre_combo = Gtk.ComboBoxText.new_with_entry()
@@ -238,7 +238,7 @@ class ReviewDialog(Gtk.Dialog):
                 None, [os.path.basename(path), "", "", ""])
             for field, (old, new) in differences.items():
                 store.append(parent_row, [
-                    "", tags.FIELD_NAMES.get(field, field),
+                    "", tags.field_name(field),
                     old or "(empty)", new or "(removed)"])
         view = Gtk.TreeView(model=store)
         view.set_enable_search(False)

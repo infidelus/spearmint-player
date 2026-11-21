@@ -167,35 +167,126 @@ def _format_summary(media):
 # One release in detail
 # --------------------------------------------------------------------------
 
+RELEASE_INCLUDES = ("recordings artist-credits labels isrcs release-groups "
+                    "ratings artist-rels recording-level-rels work-rels "
+                    "work-level-rels")
+
+# How MusicBrainz relationship types become credit fields
+ROLE_FIELDS = {
+    "producer": "producer",
+    "engineer": "engineer", "audio": "engineer", "sound": "engineer",
+    "recording": "engineer", "mastering": "engineer", "balance": "engineer",
+    "mix": "mixer",
+    "arranger": "arranger", "instrument arranger": "arranger",
+    "vocal arranger": "arranger", "orchestrator": "arranger",
+    "conductor": "conductor",
+    "remixer": "remixer",
+    "lyricist": "lyricist",
+}
+WORK_ROLE_FIELDS = {"composer": "composer", "lyricist": "lyricist",
+                    "writer": "composer", "librettist": "lyricist"}
+
+
+def _ids(credits):
+    return [c["artist"]["id"] for c in credits or [] if c.get("artist")]
+
+
+def _add(values, field, item):
+    if item and item not in values.setdefault(field, []):
+        values[field].append(item)
+
+
+def _credits(recording):
+    """Producer, engineer, performers, composer… for one recording."""
+    values = {}
+    for relation in recording.get("relations") or []:
+        kind = relation.get("type", "")
+        attributes = ", ".join(relation.get("attributes") or [])
+        if relation.get("target-type") == "artist":
+            name = (relation.get("artist") or {}).get("name", "")
+            if kind in ROLE_FIELDS:
+                _add(values, ROLE_FIELDS[kind], name)
+            elif kind in ("instrument", "vocal", "performer",
+                          "performing orchestra"):
+                role = attributes or {"vocal": "vocals",
+                                      "performing orchestra": "orchestra"
+                                      }.get(kind, "")
+                _add(values, "performer",
+                     f"{name} ({role})" if role else name)
+        elif relation.get("target-type") == "work":
+            work = relation.get("work") or {}
+            for work_relation in work.get("relations") or []:
+                field = WORK_ROLE_FIELDS.get(work_relation.get("type"))
+                if field and work_relation.get("target-type") == "artist":
+                    _add(values, field,
+                         (work_relation.get("artist") or {}).get("name"))
+    return values
+
+
 def get_release(release_id):
     """The full details of a release, including every track."""
-    data = _get(f"release/{release_id}",
-                inc="recordings artist-credits labels release-groups")
+    data = _get(f"release/{release_id}", inc=RELEASE_INCLUDES)
     if data is None:
         raise MusicBrainzError("That release is no longer on MusicBrainz.")
     album_artist = credit_name(data.get("artist-credit"))
+    labels = data.get("label-info") or []
+    group = data.get("release-group") or {}
+    release_type = [t.lower() for t in
+                    [group.get("primary-type")] +
+                    (group.get("secondary-types") or []) if t]
     media = []
     for medium in data.get("media") or []:
         tracks = []
         for track in medium.get("tracks") or []:
+            recording = track.get("recording") or {}
+            credits = track.get("artist-credit") or \
+                recording.get("artist-credit") or data.get("artist-credit")
+            rating = (recording.get("rating") or {}).get("value")
             tracks.append({
                 "position": int(track.get("position") or 0),
+                "number": track.get("number", ""),
                 "title": track.get("title", ""),
-                "artist": credit_name(track.get("artist-credit")) or
-                album_artist,
+                "artist": credit_name(credits) or album_artist,
+                "artist_ids": _ids(credits),
                 "length": (track.get("length") or 0) / 1000,
+                "track_id": track.get("id", ""),
+                "recording_id": recording.get("id", ""),
+                "isrcs": recording.get("isrcs") or [],
+                "disambiguation": recording.get("disambiguation", ""),
+                "first_release_date": recording.get("first-release-date",
+                                                    ""),
+                "rating": "" if rating is None else str(rating),
+                "credits": _credits(recording),
             })
         media.append({"position": int(medium.get("position") or 1),
                       "format": medium.get("format") or "",
+                      "id": medium.get("id", ""),
                       "tracks": tracks})
-    group = data.get("release-group") or {}
     return {
         "id": data["id"],
         "title": data.get("title", ""),
+        "disambiguation": data.get("disambiguation", ""),
         "artist": album_artist,
+        "artist_ids": _ids(data.get("artist-credit")),
         "date": data.get("date", ""),
         "original_date": group.get("first-release-date", ""),
         "group_id": group.get("id", ""),
+        "release_type": release_type,
+        "country": data.get("country", ""),
+        "status": (data.get("status") or "").lower(),
+        "packaging": data.get("packaging") or "",
+        "barcode": data.get("barcode") or "",
+        "asin": data.get("asin") or "",
+        "quality": data.get("quality") or "",
+        "labels": list(dict.fromkeys(
+            (l.get("label") or {}).get("name", "") for l in labels
+            if l.get("label"))),
+        "label_ids": list(dict.fromkeys(
+            (l.get("label") or {}).get("id", "") for l in labels
+            if l.get("label"))),
+        "catalogue_numbers": list(dict.fromkeys(
+            l.get("catalog-number") for l in labels
+            if l.get("catalog-number"))),
         "media": media,
     }
 
@@ -266,31 +357,93 @@ def match_tracks(files, release):
     return result
 
 
-def tag_changes(files, release, matches):
+def track_values(release, track, disc, tracks_on_disc, settings=None):
+    """Every field a release gives one track, as {field: text}. Several
+    values are joined with '; '."""
+    from spearmint.extratags import join
+
+    def get(key, default=None):
+        return settings.get(key) if settings is not None else default
+
+    album = release["title"]
+    if release.get("disambiguation") and \
+            get("mb_album_disambiguation", True):
+        album = f"{album} ({release['disambiguation']})"
+    date = release.get("date") or ""
+    if get("mb_original_year", True) and release.get("original_date"):
+        date = release["original_date"]
+    medium = next((m for m in release["media"] if m["position"] == disc),
+                  {})
+    values = {
+        "title": track["title"],
+        "artist": track["artist"],
+        "albumartist": release["artist"],
+        "album": album,
+        "year": date,
+        "tracknumber": str(track["position"]),
+        "tracktotal": str(tracks_on_disc),
+        "discnumber": str(disc),
+        "disctotal": str(len(release["media"])),
+        "originaldate": release.get("original_date", ""),
+        "releasecountry": release.get("country", ""),
+        "releasestatus": release.get("status", ""),
+        "releasetype": join(release.get("release_type", [])),
+        "packaging": release.get("packaging", ""),
+        "label": join(release.get("labels", [])),
+        "catalognumber": join(release.get("catalogue_numbers", [])),
+        "barcode": release.get("barcode", ""),
+        "asin": release.get("asin", ""),
+        "media": medium.get("format", ""),
+        "quality": release.get("quality", ""),
+        "isrc": join(track.get("isrcs", [])),
+        "printednumber": track.get("number", ""),
+        "firstreleasedate": track.get("first_release_date", ""),
+        "disambiguation": track.get("disambiguation", ""),
+        "rating": track.get("rating", ""),
+        "musicbrainz_albumid": release["id"],
+        "musicbrainz_releasegroupid": release.get("group_id", ""),
+        "musicbrainz_albumartistid": join(release.get("artist_ids", [])),
+        "musicbrainz_artistid": join(track.get("artist_ids", [])),
+        "musicbrainz_trackid": track.get("recording_id", ""),
+        "musicbrainz_releasetrackid": track.get("track_id", ""),
+        "musicbrainz_labelid": join(release.get("label_ids", [])),
+        "musicbrainz_mediumid": medium.get("id", ""),
+    }
+    for field, names in (track.get("credits") or {}).items():
+        values[field] = join(names)
+    return values
+
+
+def tag_changes(files, release, matches, settings=None):
     """The tag changes using a release would make, in the same form as the
-    tag editor: {path: {field: (old, new)}}."""
-    year = (release.get("date") or "")[:4]
-    disc_total = str(len(release["media"]))
+    tag editor: {path: {field: (old, new)}}. Fields switched off in
+    Preferences are left out, and with 'only fill empty fields' on, fields
+    that already have a value are left alone."""
+    from spearmint.extratags import DEFAULT_OFF
+    switched_off = set(settings.get("mb_fields_off")
+                       if settings is not None and
+                       settings.get("mb_fields_off") is not None
+                       else DEFAULT_OFF)
+    only_empty = bool(settings.get("mb_only_empty")) if settings else False
     originals = dict(files)
     changes = {}
     for path, track, disc, tracks_on_disc in matches:
         if track is None:
             continue
-        new = {
-            "title": track["title"],
-            "artist": track["artist"],
-            "albumartist": release["artist"],
-            "album": release["title"],
-            "year": year,
-            "tracknumber": str(track["position"]),
-            "tracktotal": str(tracks_on_disc),
-            "discnumber": str(disc),
-            "disctotal": disc_total,
-        }
+        new = track_values(release, track, disc, tracks_on_disc, settings)
         old = originals[path]
-        different = {field: (old.get(field, ""), value)
-                     for field, value in new.items()
-                     if value and value != old.get(field, "")}
+        different = {}
+        for field, value in new.items():
+            current = old.get(field, "")
+            if not value or value == current or field in switched_off:
+                continue
+            if only_empty and current:
+                continue
+            # ID3 v2.3 can only keep the year of the original date.
+            if field == "originaldate" and current and \
+                    value.startswith(current):
+                continue
+            different[field] = (current, value)
         if different:
             changes[path] = different
     return changes

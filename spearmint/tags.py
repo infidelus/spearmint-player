@@ -318,6 +318,12 @@ FIELD_NAMES = {
     "folder_cover": "Folder image",
 }
 
+
+def field_name(field):
+    """The friendly name of any field, including the extra ones."""
+    from spearmint.extratags import FIELD_LABELS
+    return FIELD_NAMES.get(field) or FIELD_LABELS.get(field) or field
+
 EXTRA_ALIASES = {
     "composer": ("composer", "tcom", "©wrt", "wm/composer"),
     "comment": ("comment", "description", "©cmt"),
@@ -423,7 +429,25 @@ def _editable_from(audio):
     values["disctotal"] = first(EXTRA_ALIASES["disctotal"]) or disc_total
     values["tracktotal"] = _first_digits(values["tracktotal"])
     values["disctotal"] = _first_digits(values["disctotal"])
+    kind = _tag_kind(tags)
+    if kind:
+        from spearmint.extratags import read_extra
+        values.update(read_extra(tags, kind))
     return values
+
+
+def _tag_kind(tags):
+    """Which family of tags a file uses, for the extra MusicBrainz fields."""
+    from mutagen._vorbis import VComment
+    from mutagen.apev2 import APEv2
+    from mutagen.asf import ASFTags
+    from mutagen.id3 import ID3
+    from mutagen.mp4 import MP4Tags
+    for cls, kind in ((ID3, "id3"), (VComment, "vorbis"), (MP4Tags, "mp4"),
+                      (ASFTags, "asf"), (APEv2, "ape")):
+        if isinstance(tags, cls):
+            return kind
+    return None
 
 
 def _safe_get(tags, key):
@@ -454,16 +478,23 @@ def write_tags(path, changes):
         except Exception as error:
             raise TagError(f"Cannot add tags: {error}") from error
 
+    from spearmint.extratags import EXTRA_FIELDS, write_extra
+    extra = {k: v for k, v in changes.items() if k in EXTRA_FIELDS}
+    changes = {k: v for k, v in changes.items() if k not in EXTRA_FIELDS}
     merged = _editable_from(audio)
     merged.update(changes)
     tags = audio.tags
     save_options = {}
+    if extra and _tag_kind(tags):
+        write_extra(tags, _tag_kind(tags), extra)
 
     if isinstance(tags, ID3):
         _write_id3(tags, changes, merged)
         # Keep the ID3 version the file already uses (2.3 is common and
-        # is what older players and Windows understand best).
+        # is what older players and Windows understand best). Mutagen needs
+        # the newer v2.4 frames converted to their v2.3 equivalents first.
         if tags.version[:2] == (2, 3):
+            tags.update_to_v23()
             save_options["v2_version"] = 3
     elif isinstance(tags, VComment):
         _write_vorbis(tags, changes, merged)
@@ -682,6 +713,7 @@ def embed_cover(path, data):
         tags.add(APIC(encoding=3, mime=mime, type=FRONT_COVER, desc="",
                       data=data))
         if tags.version[:2] == (2, 3):
+            tags.update_to_v23()
             save_options["v2_version"] = 3
     elif isinstance(tags, MP4Tags):
         image_format = MP4Cover.FORMAT_PNG if mime == "image/png" \

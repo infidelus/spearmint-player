@@ -154,9 +154,11 @@ class LookupDialog(Gtk.Dialog):
             side, f"Save it as {folder_name}.jpg in the album _folder",
             "cover_save_folder")
         self.original_year_check = self._setting_check(
-            side, "Use the _original release year", "mb_original_year")
+            side, "Use the _original release date", "mb_original_year")
+        self.only_empty_check = self._setting_check(
+            side, "Only fill in _empty fields", "mb_only_empty")
         for check in (self.embed_check, self.folder_check,
-                      self.original_year_check):
+                      self.original_year_check, self.only_empty_check):
             check.connect("toggled", lambda *_: self._update_ready())
         self.link = Gtk.LinkButton.new_with_label(
             musicbrainz.RELEASE_PAGE, "View on MusicBrainz")
@@ -353,11 +355,9 @@ class LookupDialog(Gtk.Dialog):
         """{path: {field: (old, new)}}, including cover rows."""
         if self.release is None:
             return {}
-        release = dict(self.release)
-        if self.original_year_check.get_active() and \
-                release.get("original_date"):
-            release["date"] = release["original_date"]
-        changes = musicbrainz.tag_changes(self.files, release, self.matches)
+        release = self.release
+        changes = musicbrainz.tag_changes(self.files, release, self.matches,
+                                          self.settings)
         if self.cover:
             changes = add_cover_changes(
                 changes, [path for path, track, _d, _t in self.matches

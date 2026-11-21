@@ -67,6 +67,11 @@ def pattern_values(editable):
     values = dict(editable)
     values["track"] = editable.get("tracknumber", "")
     values["disc"] = editable.get("discnumber", "")
+    # %year% is just the year, even when the full date is stored;
+    # %date% gives the date as it is stored (e.g. 1969-09-26).
+    values["date"] = editable.get("year", "")
+    match = re.search(r"\d{4}", values["date"])
+    values["year"] = match.group(0) if match else ""
     return values
 
 

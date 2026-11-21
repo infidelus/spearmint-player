@@ -50,15 +50,32 @@ Working now:
   preview shows every change; clashes, and anything that would move files
   out of your music folder, are caught before anything happens. Cover
   images and other files move with their album folder, and the library,
-  playlists and queue follow the files. Every rename is recorded in
+  playlists and queue follow the files. Besides the fields above, patterns
+  can use any MusicBrainz field, e.g. `%catalognumber%`; `%year%` is
+  always just the year and `%date%` the full date. Every rename is recorded in
   `~/.local/share/spearmint/rename-log.txt`.
 - **MusicBrainz look-up**: right-click an album (or its tracks) and choose
   *Look Up on MusicBrainz…* (Ctrl+M). Search by barcode, or by artist and
   album; releases with the same number of tracks as your files are listed
   first. You see how your files match the release's tracks, and its
-  cover, before reviewing every change. Fills in titles, artists, album
-  artist, album, year (the original release year by default), and track
-  and disc numbers with totals; your genres and comments are left alone.
+  cover, before reviewing every change. It fills in everything
+  Puddletag's MusicBrainz source does, and a little more:
+  - titles, artists, album artist, album, date (the original release date
+    by default), composer, and track and disc numbers with totals;
+  - release details: original date, country, status, type, packaging,
+    label, catalogue number, barcode, ASIN and format (CD, vinyl…);
+  - track details: ISRC, when the recording was first released, and its
+    comment (e.g. "original stereo mix");
+  - credits: producer, engineer, mixer, arranger, conductor, remixer,
+    lyricist and performers with their instruments;
+  - MusicBrainz IDs for the release, release group, artists, recording,
+    track, labels and disc.
+
+  Each extra field can be switched off in *Edit → Preferences → Tags &
+  Covers*, and there is an "only fill in empty fields" option. Tags are
+  stored under the standard names MusicBrainz Picard uses, which other
+  players and taggers (Puddletag included) understand. Your genres and
+  comments are left alone.
 - **Cover art**: covers from the Cover Art Archive (500 or 1200 pixels),
   or *Set Cover from File…* to use an image of your own. Covers can be
   embedded in the files and/or saved as `folder.jpg` in the album folder
@@ -163,6 +180,7 @@ it is rebuilt on the next scan.
 | `spearmint/renamedialog.py` | The Rename Files window |
 | `spearmint/musicbrainz.py` | Talking to MusicBrainz and the Cover Art Archive |
 | `spearmint/lookupdialog.py` | The Look Up on MusicBrainz window |
+| `spearmint/extratags.py` | The extra MusicBrainz fields and how each format stores them |
 | `spearmint/library.py` | The library database and folder scanner |
 | `spearmint/tags.py` | Reading and writing tags and cover art, using Mutagen |
 | `spearmint/playlists.py` | Loading and saving playlists |

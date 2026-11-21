@@ -67,7 +67,7 @@ class PreferencesDialog(Gtk.Dialog):
                          modal=True)
         self.settings = settings
         self.folders = list(settings.get("music_folders") or [])
-        self.set_default_size(520, 360)
+        self.set_default_size(820, 560)
         self.add_button("_Close", Gtk.ResponseType.CLOSE)
 
         notebook = Gtk.Notebook()
@@ -124,7 +124,12 @@ class PreferencesDialog(Gtk.Dialog):
         # Tags & Covers page
         covers = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         covers.set_border_width(12)
-        notebook.append_page(covers, Gtk.Label(label="Tags & Covers"))
+        covers_scroller = Gtk.ScrolledWindow()
+        covers_scroller.set_policy(Gtk.PolicyType.NEVER,
+                                   Gtk.PolicyType.AUTOMATIC)
+        covers_scroller.add(covers)
+        notebook.append_page(covers_scroller,
+                             Gtk.Label(label="Tags & Covers"))
         heading = Gtk.Label(xalign=0)
         heading.set_markup("<b>Cover art</b>")
         covers.pack_start(heading, False, False, 0)
@@ -161,8 +166,16 @@ class PreferencesDialog(Gtk.Dialog):
         heading.set_margin_top(12)
         covers.pack_start(heading, False, False, 0)
         covers.pack_start(self._check(
-            "Use the _original release year (e.g. 1969 rather than the "
-            "year of a reissue)", "mb_original_year"), False, False, 0)
+            "Use the _original release date (e.g. 1969 rather than the "
+            "date of a reissue)", "mb_original_year"), False, False, 0)
+        covers.pack_start(self._check(
+            "Add the release's _comment to the album name, e.g. "
+            "“Abbey Road (2019 mix)”", "mb_album_disambiguation"),
+            False, False, 0)
+        covers.pack_start(self._check(
+            "Only fill in fields that are _empty", "mb_only_empty"),
+            False, False, 0)
+        covers.pack_start(self._mb_fields(), True, True, 0)
 
         self.view.get_selection().connect(
             "changed", lambda *_: self._update_buttons())
@@ -190,6 +203,62 @@ class PreferencesDialog(Gtk.Dialog):
         if it is not None:
             self.folders.remove(model[it][0])
             self._fill()
+
+    def _mb_fields(self):
+        """Tick boxes for each extra field MusicBrainz can fill in."""
+        from spearmint.extratags import DEFAULT_OFF, FIELD_LABELS
+        groups = (
+            ("Release", ("originaldate", "releasecountry", "releasestatus",
+                         "releasetype", "packaging", "label",
+                         "catalognumber", "barcode", "asin", "media",
+                         "quality")),
+            ("Track", ("isrc", "printednumber", "firstreleasedate",
+                       "disambiguation", "rating")),
+            ("Credits", ("lyricist", "producer", "engineer", "mixer",
+                         "arranger", "conductor", "remixer", "performer")),
+            ("MusicBrainz IDs", ("musicbrainz_albumid",
+                                 "musicbrainz_releasegroupid",
+                                 "musicbrainz_albumartistid",
+                                 "musicbrainz_artistid",
+                                 "musicbrainz_trackid",
+                                 "musicbrainz_releasetrackid",
+                                 "musicbrainz_labelid",
+                                 "musicbrainz_mediumid")),
+        )
+        stored = self.settings.get("mb_fields_off")
+        switched_off = set(DEFAULT_OFF if stored is None else stored)
+
+        def toggled(button, key):
+            if button.get_active():
+                switched_off.discard(key)
+            else:
+                switched_off.add(key)
+            self.settings.set("mb_fields_off", sorted(switched_off))
+
+        expander = Gtk.Expander.new_with_mnemonic(
+            "Extra _fields to fill in from MusicBrainz")
+        expander.set_margin_top(6)
+        note = Gtk.Label(
+            label="Title, artist, album artist, album, date, composer, and "
+                  "track and disc numbers are always filled in.",
+            xalign=0, wrap=True)
+        note.get_style_context().add_class("dim-label")
+        grid = Gtk.Grid(column_spacing=24, row_spacing=2)
+        for column, (heading, keys) in enumerate(groups):
+            title = Gtk.Label(xalign=0)
+            title.set_markup(f"<b>{heading}</b>")
+            grid.attach(title, column, 0, 1, 1)
+            for row, key in enumerate(keys, start=1):
+                check = Gtk.CheckButton(label=FIELD_LABELS[key])
+                check.set_active(key not in switched_off)
+                check.connect("toggled", toggled, key)
+                grid.attach(check, column, row, 1, 1)
+        inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        inner.set_margin_top(6)
+        inner.pack_start(note, False, False, 0)
+        inner.pack_start(grid, False, False, 0)
+        expander.add(inner)
+        return expander
 
     def _check(self, label, key):
         """A tick box that switches a setting on and off."""
