@@ -68,16 +68,18 @@ class Player(GObject.Object):
             "flags", PLAY_FLAG_AUDIO | PLAY_FLAG_SOFT_VOLUME
         )
 
-        # audioconvert ! equalizer-10bands ! audioconvert, as a single unit
-        # that playbin will put in front of the speakers.
+        # audioconvert ! volume (preamp) ! equalizer-10bands ! audioconvert,
+        # as a single unit that playbin puts in front of the speakers.
+        self.preamp = Gst.ElementFactory.make("volume", "preamp")
         self.equaliser = Gst.ElementFactory.make("equalizer-10bands", "eq")
         filter_bin = Gst.Bin.new("audio-filter")
         convert_in = Gst.ElementFactory.make("audioconvert", None)
         convert_out = Gst.ElementFactory.make("audioconvert", None)
-        for element in (convert_in, self.equaliser, convert_out):
+        chain = (convert_in, self.preamp, self.equaliser, convert_out)
+        for element in chain:
             filter_bin.add(element)
-        convert_in.link(self.equaliser)
-        self.equaliser.link(convert_out)
+        for first, second in zip(chain, chain[1:]):
+            first.link(second)
         filter_bin.add_pad(
             Gst.GhostPad.new("sink", convert_in.get_static_pad("sink")))
         filter_bin.add_pad(
@@ -157,6 +159,10 @@ class Player(GObject.Object):
     def set_equaliser_band(self, band, gain):
         """Set one band's gain in decibels (-24 to +12)."""
         self.equaliser.set_property(f"band{band}", float(gain))
+
+    def set_preamp(self, decibels):
+        """Raise or lower the level going into the equaliser."""
+        self.preamp.set_property("volume", 10 ** (float(decibels) / 20))
 
     # ---- GStreamer callbacks ------------------------------------------
 

@@ -35,6 +35,11 @@ DEFAULTS = {
     "hidden_columns": ["genre", "bitrate"],
     "column_widths": {},
     "notify_track_change": False,
+    "eq_enabled": False,
+    "eq_preset": "Flat",
+    "eq_bands": [0.0] * 10,
+    "eq_preamp": 0.0,
+    "eq_custom_presets": {},
 }
 
 

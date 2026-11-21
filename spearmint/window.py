@@ -25,7 +25,7 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango  # noqa
 
-from spearmint import APP_NAME, playlists, tags  # noqa: E402
+from spearmint import APP_NAME, equaliser, playlists, tags  # noqa: E402
 from spearmint.config import CACHE_DIR, QUEUE_FILE, read_json  # noqa: E402
 from spearmint.config import write_json_atomically  # noqa: E402
 from spearmint.dialogs import (PreferencesDialog, ask_text,  # noqa: E402
@@ -104,6 +104,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.player.set_volume(self.settings.get("volume"))
         if self.settings.get("muted"):
             self.player.set_volume(0)
+        equaliser.apply_settings(self.player, self.settings)
+        self._equaliser_window = None
         self.player.set_next_provider(self._provide_next_track)
         self.player.connect("track-started", self._on_track_started)
         self.player.connect("state-changed", self._on_state_changed)
@@ -237,6 +239,9 @@ class MainWindow(Gtk.ApplicationWindow):
             self.repeat_menu_items[mode] = item
         play_menu.append(repeat_item)
         play_menu.append(Gtk.SeparatorMenuItem())
+        self._menu_item(play_menu, "_Equaliser…", self.show_equaliser,
+                        "<Control>e")
+        play_menu.append(Gtk.SeparatorMenuItem())
         self._menu_item(play_menu, "_Clear Queue", self.clear_queue)
 
         help_menu = top("_Help")
@@ -352,6 +357,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.repeat_button.connect("toggled", self._on_repeat_button)
         toolbar.insert(self.repeat_button, -1)
         self._show_repeat_mode()
+        tool_button("spearmint-equaliser-symbolic", "Equaliser",
+                    self.show_equaliser)
 
         # Volume: a mute button and a slider
         volume_box = Gtk.Box(spacing=2)
@@ -1758,6 +1765,12 @@ class MainWindow(Gtk.ApplicationWindow):
             self.settings.save()
             self._update_library_page()
             self.start_scan()
+
+    def show_equaliser(self):
+        if self._equaliser_window is None:
+            self._equaliser_window = equaliser.EqualiserWindow(
+                self, self.settings, self.player)
+        self._equaliser_window.present()
 
     def show_preferences(self):
         dialog = PreferencesDialog(self, self.settings)

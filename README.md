@@ -34,6 +34,10 @@ Working now:
   columns.
 - **Cover art**: shows the embedded cover, or a `cover.jpg` / `folder.jpg`
   in the album folder.
+- **Graphic equaliser**: ten bands from 30 Hz to 15 kHz, a preamp, and 16
+  presets (Rock, Pop, Jazz, Classical, Bass Boost, Vocal, Loudness and
+  more). Save your own presets too. Open it from the button in the player
+  bar or *Playback → Equaliser* (Ctrl+E).
 - **Notifications** (optional, in *Edit → Preferences → Playback*): a
   pop-up with the title, artist and cover when a new track starts while
   Spearmint is in the background.
@@ -43,7 +47,6 @@ Working now:
 
 Planned:
 
-- A 10-band graphic equaliser with presets
 - Tag editing, and renaming files from a pattern (Puddletag-style, e.g.
   `%artist%/%year% - %album%/%track% - %title%`)
 - MusicBrainz look-up by search or CD barcode
@@ -96,6 +99,7 @@ You can add more folders in *Edit → Preferences*.
 | Alt+Shift+Right | Fast-forward 10 seconds |
 | Alt+Shift+Left | Rewind 10 seconds |
 | Ctrl+U | Shuffle on/off |
+| Ctrl+E | Equaliser |
 | Ctrl+F | Search the library |
 | Ctrl+N | New playlist |
 | Ctrl+S | Save the queue as a playlist |
@@ -123,6 +127,7 @@ database can be deleted safely; it is rebuilt on the next scan.
 | `spearmint/app.py` | Starts the application |
 | `spearmint/window.py` | The main window, and what plays when |
 | `spearmint/player.py` | Playback, using GStreamer |
+| `spearmint/equaliser.py` | Equaliser presets and window |
 | `spearmint/library.py` | The library database and folder scanner |
 | `spearmint/tags.py` | Reading tags and cover art, using Mutagen |
 | `spearmint/playlists.py` | Loading and saving playlists |
