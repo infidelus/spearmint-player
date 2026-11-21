@@ -33,6 +33,7 @@ from spearmint.dialogs import (PreferencesDialog, ask_text,  # noqa: E402
 from spearmint.library import (UNKNOWN_ALBUM, Library,  # noqa: E402
                                Scanner)
 from spearmint.mpris import MprisService  # noqa: E402
+from spearmint.notifications import Notifier  # noqa: E402
 from spearmint.player import Player  # noqa: E402
 from spearmint.widgets import (ALL_COLUMNS, COL_DURATION, COL_ICON, COL_PATH,  # noqa
                                COL_PLAYED, COL_UID, ICON_PAUSED,
@@ -110,6 +111,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.player.connect("error", self._on_playback_error)
 
         self.mpris = MprisService(self)
+        self.notifier = Notifier()
 
         self.connect("delete-event", self._on_delete)
         self.connect("key-press-event", self._on_key_press)
@@ -205,7 +207,7 @@ class MainWindow(Gtk.ApplicationWindow):
                         "<Alt><Shift>Left")
         self._menu_item(play_menu, "_Fast-forward", self.fast_forward,
                         "<Alt><Shift>Right")
-        self._menu_item(play_menu, "_Stop", self.stop)
+        self._menu_item(play_menu, "_Stop", self.stop, "<Alt>Down")
         play_menu.append(Gtk.SeparatorMenuItem())
 
         self.shuffle_menu_item = Gtk.CheckMenuItem.new_with_mnemonic(
@@ -302,13 +304,18 @@ class MainWindow(Gtk.ApplicationWindow):
             f"Rewind {SKIP_SECONDS} seconds", self.rewind)
         self.play_button = tool_button("media-playback-start-symbolic",
                                        "Play", self.play_pause)
+        self.stop_button = tool_button(
+            "media-playback-stop-symbolic",
+            "Stop (Play then starts the track from the beginning)",
+            self.stop)
         self.forward_button = tool_button(
             "media-seek-forward-symbolic",
             f"Fast-forward {SKIP_SECONDS} seconds", self.fast_forward)
         tool_button("media-skip-forward-symbolic", "Next track",
                     self.next_track)
-        self.rewind_button.set_sensitive(False)
-        self.forward_button.set_sensitive(False)
+        for button in (self.rewind_button, self.stop_button,
+                       self.forward_button):
+            button.set_sensitive(False)
 
         # Seek bar, with the times either side
         seek_row = Gtk.Box(spacing=6)
@@ -1451,8 +1458,9 @@ class MainWindow(Gtk.ApplicationWindow):
             else "media-playback-start-symbolic")
         self.play_button.set_tooltip_text("Pause" if playing else "Play")
         self.seek_scale.set_sensitive(state != "stopped")
-        self.rewind_button.set_sensitive(state != "stopped")
-        self.forward_button.set_sensitive(state != "stopped")
+        for button in (self.rewind_button, self.stop_button,
+                       self.forward_button):
+            button.set_sensitive(state != "stopped")
         self._mark_playing_rows()
         self.mpris.notify("PlaybackStatus", "CanSeek")
         if state == "stopped":
@@ -1489,25 +1497,18 @@ class MainWindow(Gtk.ApplicationWindow):
         self._schedule_queue_save()
 
     def _notify_track(self):
-        """Pop up a desktop notification for the new track, if wanted.
-        Nothing is shown while you are looking at Spearmint itself."""
+        """Pop up a desktop notification for the new track, if wanted."""
         track = self.current_track
         if not track or not self.settings.get("notify_track_change"):
             return
-        if self.is_active():
+        if self.settings.get("notify_only_in_background") and \
+                self.is_active():
             return
-        notification = Gio.Notification.new(track["title"] or "")
-        details = [part for part in (track.get("artist"), track.get("album"))
-                   if part]
-        notification.set_body("\n".join(details))
-        if self.current_cover_file:
-            notification.set_icon(Gio.FileIcon.new(
-                Gio.File.new_for_path(self.current_cover_file)))
-        else:
-            notification.set_icon(Gio.ThemedIcon.new("spearmint"))
-        # Using the same ID each time replaces the previous notification
-        # rather than piling them up.
-        self.app.send_notification("now-playing", notification)
+        details = " — ".join(part for part in
+                             (track.get("artist"), track.get("album"))
+                             if part)
+        self.notifier.show(track["title"] or "", details,
+                           self.current_cover_file)
 
     # ---- showing what is playing --------------------------------------
 

@@ -115,16 +115,23 @@ class PreferencesDialog(Gtk.Dialog):
             "Show a _notification when a new track starts")
         self.notify_check.set_active(
             bool(settings.get("notify_track_change")))
-        self.notify_check.connect(
-            "toggled", lambda button: settings.set(
-                "notify_track_change", button.get_active()))
         playback.pack_start(self.notify_check, False, False, 0)
-        hint = Gtk.Label(
-            label="Notifications only appear while Spearmint is in the "
-                  "background.", xalign=0, wrap=True)
-        hint.get_style_context().add_class("dim-label")
-        hint.set_margin_start(26)
-        playback.pack_start(hint, False, False, 0)
+
+        self.background_check = Gtk.CheckButton.new_with_mnemonic(
+            "Only while Spearmint is in the _background")
+        self.background_check.set_margin_start(24)
+        self.background_check.set_active(
+            bool(settings.get("notify_only_in_background")))
+        self.background_check.set_sensitive(self.notify_check.get_active())
+        self.background_check.connect(
+            "toggled", lambda button: settings.set(
+                "notify_only_in_background", button.get_active()))
+        playback.pack_start(self.background_check, False, False, 0)
+
+        def on_notify_toggled(button):
+            settings.set("notify_track_change", button.get_active())
+            self.background_check.set_sensitive(button.get_active())
+        self.notify_check.connect("toggled", on_notify_toggled)
 
         self.view.get_selection().connect(
             "changed", lambda *_: self._update_buttons())
