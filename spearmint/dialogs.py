@@ -121,6 +121,49 @@ class PreferencesDialog(Gtk.Dialog):
                 "notify_track_change", button.get_active()))
         playback.pack_start(self.notify_check, False, False, 0)
 
+        # Tags & Covers page
+        covers = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        covers.set_border_width(12)
+        notebook.append_page(covers, Gtk.Label(label="Tags & Covers"))
+        heading = Gtk.Label(xalign=0)
+        heading.set_markup("<b>Cover art</b>")
+        covers.pack_start(heading, False, False, 0)
+        covers.pack_start(self._check(
+            "_Embed covers in the music files", "cover_embed"),
+            False, False, 0)
+        folder_row = Gtk.Box(spacing=6)
+        folder_row.pack_start(self._check(
+            "Also save the cover in the album _folder as", "cover_save_folder"),
+            False, False, 0)
+        name_entry = Gtk.Entry(text=settings.get("cover_folder_name") or
+                               "folder")
+        name_entry.set_width_chars(12)
+        name_entry.connect("changed", lambda entry: settings.set(
+            "cover_folder_name", entry.get_text().strip() or "folder"))
+        folder_row.pack_start(name_entry, False, False, 0)
+        folder_row.pack_start(Gtk.Label(label=".jpg"), False, False, 0)
+        covers.pack_start(folder_row, False, False, 0)
+        size_row = Gtk.Box(spacing=6)
+        size_row.pack_start(Gtk.Label.new_with_mnemonic(
+            "Size of covers from the Cover Art Archive:"), False, False, 0)
+        size_combo = Gtk.ComboBoxText()
+        for size, label in (("500", "500 × 500 (smaller files)"),
+                            ("1200", "1200 × 1200 (sharper)")):
+            size_combo.append(size, label)
+        size_combo.set_active_id(str(settings.get("cover_size") or 1200))
+        size_combo.connect("changed", lambda combo: settings.set(
+            "cover_size", int(combo.get_active_id())))
+        size_row.pack_start(size_combo, False, False, 0)
+        covers.pack_start(size_row, False, False, 0)
+
+        heading = Gtk.Label(xalign=0)
+        heading.set_markup("<b>MusicBrainz</b>")
+        heading.set_margin_top(12)
+        covers.pack_start(heading, False, False, 0)
+        covers.pack_start(self._check(
+            "Use the _original release year (e.g. 1969 rather than the "
+            "year of a reissue)", "mb_original_year"), False, False, 0)
+
         self.view.get_selection().connect(
             "changed", lambda *_: self._update_buttons())
         self._fill()
@@ -147,6 +190,14 @@ class PreferencesDialog(Gtk.Dialog):
         if it is not None:
             self.folders.remove(model[it][0])
             self._fill()
+
+    def _check(self, label, key):
+        """A tick box that switches a setting on and off."""
+        check = Gtk.CheckButton.new_with_mnemonic(label)
+        check.set_active(bool(self.settings.get(key)))
+        check.connect("toggled", lambda button: self.settings.set(
+            key, button.get_active()))
+        return check
 
     def changed(self):
         return self.folders != list(self.settings.get("music_folders") or [])

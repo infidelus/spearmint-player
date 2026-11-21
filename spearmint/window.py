@@ -27,6 +27,8 @@ from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango  # noqa
 
 from spearmint import APP_NAME, equaliser, playlists, renamer  # noqa
 from spearmint import tags  # noqa: E402
+from spearmint.lookupdialog import LookupDialog  # noqa: E402
+from spearmint.lookupdialog import add_cover_changes  # noqa: E402
 from spearmint.renamedialog import RenameDialog  # noqa: E402
 from spearmint.config import CACHE_DIR, QUEUE_FILE, read_json  # noqa: E402
 from spearmint.config import write_json_atomically  # noqa: E402
@@ -201,6 +203,12 @@ class MainWindow(Gtk.ApplicationWindow):
                         "<Alt>Return")
         self._menu_item(edit_menu, "Re_name Files…",
                         self.rename_selected_tracks, "F2")
+        self._menu_item(edit_menu, "Look Up on _MusicBrainz…",
+                        lambda: self._with_selection(self.look_up),
+                        "<Control>m")
+        self._menu_item(edit_menu, "Set _Cover from File…",
+                        lambda: self._with_selection(
+                            self.set_cover_from_file))
         edit_menu.append(Gtk.SeparatorMenuItem())
         self._menu_item(edit_menu, "_Preferences", self.show_preferences)
 
@@ -814,6 +822,12 @@ class MainWindow(Gtk.ApplicationWindow):
         self._add_menu_item(
             menu, "Re_name Files…",
             lambda: self.rename_tracks(self.library_list.all_rows()))
+        self._add_menu_item(
+            menu, "Look Up on _MusicBrainz…",
+            lambda: self.look_up(self.library_list.all_rows()))
+        self._add_menu_item(
+            menu, "Set _Cover from File…",
+            lambda: self.set_cover_from_file(self.library_list.all_rows()))
         menu.show_all()
         menu.popup_at_pointer(event)
         return True
@@ -1043,6 +1057,10 @@ class MainWindow(Gtk.ApplicationWindow):
                             lambda: self.edit_tags(rows))
         self._add_menu_item(menu, "Re_name Files…",
                             lambda: self.rename_tracks(rows))
+        self._add_menu_item(menu, "Look Up on _MusicBrainz…",
+                            lambda: self.look_up(rows))
+        self._add_menu_item(menu, "Set _Cover from File…",
+                            lambda: self.set_cover_from_file(rows))
         self._add_menu_item(menu, "Open Containing _Folder",
                             lambda: self.open_folder(rows[0][COL_PATH]))
         if kind == "queue":
@@ -1066,6 +1084,84 @@ class MainWindow(Gtk.ApplicationWindow):
             self.edit_tags(rows)
         else:
             self.show_message("Select the tracks you want to edit first.")
+
+    def _with_selection(self, action):
+        rows = self._selected_rows_on_page()
+        if rows:
+            action(rows)
+        else:
+            self.show_message("Select some tracks (or an album) first.")
+
+    def look_up(self, rows):
+        """Look an album up on MusicBrainz, review, then write."""
+        paths = list(dict.fromkeys(row[COL_PATH] for row in rows))
+        files, unreadable = renamer.read_files(paths)
+        if unreadable:
+            self._show_error("Some files cannot be read",
+                             "\n".join(unreadable[:20]))
+        if not files:
+            return
+        dialog = LookupDialog(self, files, self.settings)
+        chosen = None
+        while dialog.run() == Gtk.ResponseType.OK:
+            changes = dialog.changes()
+            if not changes:
+                self._show_error("Nothing would change",
+                                 "Your tags already match this release.",
+                                 parent=dialog, kind=Gtk.MessageType.INFO)
+                continue
+            review = ReviewDialog(dialog, changes)
+            confirmed = review.run() == Gtk.ResponseType.OK
+            review.destroy()
+            if confirmed:
+                chosen = (changes, dialog.cover)
+                break
+        dialog.destroy()
+        self.settings.save()
+        if chosen:
+            self._write_tag_changes(*chosen)
+
+    def set_cover_from_file(self, rows):
+        """Use an image of your own as the cover."""
+        paths = list(dict.fromkeys(row[COL_PATH] for row in rows))
+        chooser = Gtk.FileChooserNative.new(
+            "Choose a Cover Image", self, Gtk.FileChooserAction.OPEN,
+            "_Use", "_Cancel")
+        images = Gtk.FileFilter()
+        images.set_name("JPEG and PNG images")
+        for mime in ("image/jpeg", "image/png"):
+            images.add_mime_type(mime)
+        chooser.add_filter(images)
+        chooser.set_current_folder(os.path.dirname(paths[0]))
+        image_path = chooser.get_filename() \
+            if chooser.run() == Gtk.ResponseType.ACCEPT else None
+        chooser.destroy()
+        if not image_path:
+            return
+        try:
+            with open(image_path, "rb") as handle:
+                data = handle.read()
+        except OSError as error:
+            self._show_error("Cannot read that image", str(error))
+            return
+        if tags.image_mime(data) not in ("image/jpeg", "image/png"):
+            self._show_error("Not a JPEG or PNG image",
+                             "Covers need to be JPEG or PNG images.")
+            return
+        changes = add_cover_changes({}, paths, data,
+                                    os.path.basename(image_path),
+                                    self.settings)
+        if not changes:
+            self._show_error(
+                "Covers are switched off",
+                "Turn on embedding covers or saving them in the album "
+                "folder in Edit → Preferences → Tags & Covers.")
+            return
+        review = ReviewDialog(self, changes, action_label="_Use This Cover")
+        confirmed = review.run() == Gtk.ResponseType.OK
+        review.destroy()
+        if confirmed:
+            self._write_tag_changes(changes, data)
 
     def rename_selected_tracks(self):
         rows = self._selected_rows_on_page()
@@ -1170,7 +1266,7 @@ class MainWindow(Gtk.ApplicationWindow):
         if changes:
             self._write_tag_changes(changes)
 
-    def _write_tag_changes(self, changes):
+    def _write_tag_changes(self, changes, cover_data=None):
         # A file that is playing is stopped while it is rewritten, then
         # carries on from the same point.
         resume = None
@@ -1184,10 +1280,20 @@ class MainWindow(Gtk.ApplicationWindow):
         written, failures = [], []
         for count, (path, differences) in enumerate(changes.items(), 1):
             try:
-                tags.write_tags(path, {field: new for field, (_old, new)
-                                       in differences.items()})
+                if "folder_cover" in differences:
+                    # A cover image saved in the album folder
+                    tags.save_folder_cover(
+                        os.path.dirname(path), cover_data,
+                        os.path.splitext(os.path.basename(path))[0])
+                    continue
+                fields = {field: new for field, (_old, new)
+                          in differences.items() if field != "cover"}
+                if fields:
+                    tags.write_tags(path, fields)
+                if "cover" in differences:
+                    tags.embed_cover(path, cover_data)
                 written.append(path)
-            except tags.TagError as error:
+            except (tags.TagError, OSError) as error:
                 failures.append(f"{os.path.basename(path)}: {error}")
             if count % 10 == 0:
                 self.status_label.set_text(
@@ -1206,8 +1312,10 @@ class MainWindow(Gtk.ApplicationWindow):
                 if state == "paused":
                     self.pause()
         if written:
-            self.show_message(f"Updated the tags of {len(written):,} "
+            self.show_message(f"Updated {len(written):,} "
                               f"file{'s' if len(written) != 1 else ''}.")
+        if cover_data and self.current_track:
+            self._show_cover()          # the player bar shows the new cover
         if failures:
             self._show_error(
                 f"{len(failures):,} file{'s' if len(failures) != 1 else ''}"

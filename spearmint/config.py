@@ -44,6 +44,11 @@ DEFAULTS = {
     "rename_folder_patterns": [],
     "rename_files": True,
     "rename_folders": False,
+    "cover_embed": True,
+    "cover_save_folder": True,
+    "cover_folder_name": "folder",
+    "cover_size": 1200,
+    "mb_original_year": True,
 }
 
 

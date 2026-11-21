@@ -314,7 +314,8 @@ FIELD_NAMES = {
     "album": "Album", "year": "Year", "tracknumber": "Track",
     "tracktotal": "Total tracks", "discnumber": "Disc",
     "disctotal": "Total discs", "genre": "Genre", "composer": "Composer",
-    "comment": "Comment",
+    "comment": "Comment", "cover": "Cover art",
+    "folder_cover": "Folder image",
 }
 
 EXTRA_ALIASES = {
@@ -614,3 +615,119 @@ def _write_ape(tags, changes, merged):
             text = _pair_text(merged[number], merged[total])
             if text:
                 tags[key] = text
+
+
+# --------------------------------------------------------------------------
+# Embedding cover art
+# --------------------------------------------------------------------------
+
+FRONT_COVER = 3          # the picture type that means "front cover"
+
+
+def image_mime(data):
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if data[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def _flac_picture(data, mime):
+    picture = Picture()
+    picture.type = FRONT_COVER
+    picture.mime = mime
+    picture.desc = ""
+    picture.data = data
+    return picture
+
+
+def embed_cover(path, data):
+    """Put an image in a file as its front cover, replacing any existing
+    front cover. Other pictures (back cover and so on) are kept."""
+    from mutagen.apev2 import APEv2, APEValue, BINARY
+    from mutagen.asf import ASFByteArrayAttribute, ASFTags
+    from mutagen.id3 import APIC, ID3
+    from mutagen.mp4 import MP4Cover, MP4Tags
+    from mutagen._vorbis import VComment
+
+    mime = image_mime(data)
+    if mime not in ("image/jpeg", "image/png"):
+        raise TagError("The cover must be a JPEG or PNG image.")
+    try:
+        audio = mutagen.File(path)
+    except Exception as error:
+        raise TagError(str(error)) from error
+    if audio is None:
+        raise TagError("This kind of file is not supported.")
+
+    # FLAC keeps pictures in their own blocks, not in the tags.
+    if type(audio).__name__ == "FLAC":
+        kept = [p for p in audio.pictures if p.type != FRONT_COVER]
+        audio.clear_pictures()
+        for picture in kept + [_flac_picture(data, mime)]:
+            audio.add_picture(picture)
+        audio.save()
+        return
+
+    if audio.tags is None:
+        audio.add_tags()
+    tags = audio.tags
+    save_options = {}
+    if isinstance(tags, ID3):
+        for key in [k for k in tags.keys() if k.startswith("APIC")]:
+            if tags[key].type in (FRONT_COVER, 0):
+                del tags[key]
+        tags.add(APIC(encoding=3, mime=mime, type=FRONT_COVER, desc="",
+                      data=data))
+        if tags.version[:2] == (2, 3):
+            save_options["v2_version"] = 3
+    elif isinstance(tags, MP4Tags):
+        image_format = MP4Cover.FORMAT_PNG if mime == "image/png" \
+            else MP4Cover.FORMAT_JPEG
+        tags["covr"] = [MP4Cover(data, imageformat=image_format)]
+    elif isinstance(tags, VComment):
+        kept = []
+        for value in tags.get("metadata_block_picture", []):
+            try:
+                if Picture(base64.b64decode(value)).type != FRONT_COVER:
+                    kept.append(value)
+            except Exception:
+                pass
+        new = base64.b64encode(_flac_picture(data, mime).write()).decode()
+        tags["metadata_block_picture"] = kept + [new]
+    elif isinstance(tags, ASFTags):
+        mime_bytes = mime.encode("utf-16-le") + b"\x00\x00"
+        raw = (struct.pack("<bI", FRONT_COVER, len(data)) + mime_bytes +
+               b"\x00\x00" + data)
+        if "WM/Picture" in tags:
+            del tags["WM/Picture"]
+        tags["WM/Picture"] = [ASFByteArrayAttribute(raw)]
+    elif isinstance(tags, APEv2):
+        extension = ".png" if mime == "image/png" else ".jpg"
+        tags["Cover Art (Front)"] = APEValue(
+            b"cover" + extension.encode() + b"\x00" + data, BINARY)
+    else:
+        raise TagError("Spearmint cannot add a cover to this kind of file.")
+    try:
+        audio.save(**save_options)
+    except Exception as error:
+        raise TagError(str(error)) from error
+
+
+def save_folder_cover(folder, data, name="folder"):
+    """Save a cover image in an album folder, e.g. folder.jpg. Any other
+    image of the same name (folder.png when saving folder.jpg) is removed so
+    the two cannot disagree. Returns the path written."""
+    extension = ".png" if image_mime(data) == "image/png" else ".jpg"
+    target = os.path.join(folder, name + extension)
+    for other in (".jpg", ".jpeg", ".png"):
+        old = os.path.join(folder, name + other)
+        if other != extension and os.path.exists(old):
+            os.remove(old)
+    temp = target + ".tmp"
+    with open(temp, "wb") as handle:
+        handle.write(data)
+    os.replace(temp, target)
+    return target

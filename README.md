@@ -52,6 +52,17 @@ Working now:
   images and other files move with their album folder, and the library,
   playlists and queue follow the files. Every rename is recorded in
   `~/.local/share/spearmint/rename-log.txt`.
+- **MusicBrainz look-up**: right-click an album (or its tracks) and choose
+  *Look Up on MusicBrainz…* (Ctrl+M). Search by barcode, or by artist and
+  album; releases with the same number of tracks as your files are listed
+  first. You see how your files match the release's tracks, and its
+  cover, before reviewing every change. Fills in titles, artists, album
+  artist, album, year (the original release year by default), and track
+  and disc numbers with totals; your genres and comments are left alone.
+- **Cover art**: covers from the Cover Art Archive (500 or 1200 pixels),
+  or *Set Cover from File…* to use an image of your own. Covers can be
+  embedded in the files and/or saved as `folder.jpg` in the album folder
+  (see *Edit → Preferences → Tags & Covers*).
 - **Notifications** (optional, in *Edit → Preferences → Playback*): a
   pop-up with the title, artist and cover when a new track starts while
   Spearmint is in the background.
@@ -61,8 +72,7 @@ Working now:
 
 Planned:
 
-- MusicBrainz look-up by search or CD barcode
-- Fetching and embedding cover art (from the Cover Art Archive) and lyrics
+- Fetching and embedding lyrics
 - Optionally offering to tag new albums that arrive without tags, and
   fetch their artwork
 - An option to minimise to the system tray
@@ -118,6 +128,7 @@ You can add more folders in *Edit → Preferences*.
 | Ctrl+F | Search the library |
 | Alt+Enter | Edit the tags of the selected tracks |
 | F2 | Rename the selected tracks' files from a pattern |
+| Ctrl+M | Look up the selected tracks on MusicBrainz |
 | Ctrl+N | New playlist |
 | Ctrl+S | Save the queue as a playlist |
 | Delete | Remove the selected tracks from the queue or playlist |
@@ -150,6 +161,8 @@ it is rebuilt on the next scan.
 | `spearmint/tageditor.py` | The tag editor and "review changes" window |
 | `spearmint/renamer.py` | Patterns, and renaming files and folders |
 | `spearmint/renamedialog.py` | The Rename Files window |
+| `spearmint/musicbrainz.py` | Talking to MusicBrainz and the Cover Art Archive |
+| `spearmint/lookupdialog.py` | The Look Up on MusicBrainz window |
 | `spearmint/library.py` | The library database and folder scanner |
 | `spearmint/tags.py` | Reading and writing tags and cover art, using Mutagen |
 | `spearmint/playlists.py` | Loading and saving playlists |
