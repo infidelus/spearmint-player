@@ -16,8 +16,10 @@ from gi.repository import Gio, GLib, Gtk  # noqa: E402
 from spearmint import APP_ID, APP_NAME  # noqa: E402
 from spearmint.config import Settings  # noqa: E402
 
-ICON_FILE = os.path.join(os.path.dirname(os.path.dirname(
-    os.path.realpath(__file__))), "data", "spearmint.svg")
+DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(
+    os.path.realpath(__file__))), "data")
+ICON_FILE = os.path.join(DATA_DIR, "icons", "hicolor", "scalable", "apps",
+                         "spearmint.svg")
 
 
 class SpearmintApp(Gtk.Application):
@@ -32,6 +34,9 @@ class SpearmintApp(Gtk.Application):
     def do_startup(self):
         Gtk.Application.do_startup(self)
         self.settings = Settings()
+        # Spearmint's own small icons (such as the drag handle)
+        Gtk.IconTheme.get_default().append_search_path(
+            os.path.join(DATA_DIR, "icons"))
         # Use the installed icon if there is one, otherwise the copy in the
         # project folder.
         if Gtk.IconTheme.get_default().has_icon("spearmint"):

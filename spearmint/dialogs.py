@@ -104,6 +104,28 @@ class PreferencesDialog(Gtk.Dialog):
         buttons.pack_start(self.remove_button, False, False, 0)
         page.pack_start(buttons, False, False, 0)
 
+        # Playback page
+        playback = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        playback.set_border_width(12)
+        notebook.append_page(playback, Gtk.Label(label="Playback"))
+        heading = Gtk.Label(xalign=0)
+        heading.set_markup("<b>Notifications</b>")
+        playback.pack_start(heading, False, False, 0)
+        self.notify_check = Gtk.CheckButton.new_with_mnemonic(
+            "Show a _notification when a new track starts")
+        self.notify_check.set_active(
+            bool(settings.get("notify_track_change")))
+        self.notify_check.connect(
+            "toggled", lambda button: settings.set(
+                "notify_track_change", button.get_active()))
+        playback.pack_start(self.notify_check, False, False, 0)
+        hint = Gtk.Label(
+            label="Notifications only appear while Spearmint is in the "
+                  "background.", xalign=0, wrap=True)
+        hint.get_style_context().add_class("dim-label")
+        hint.set_margin_start(26)
+        playback.pack_start(hint, False, False, 0)
+
         self.view.get_selection().connect(
             "changed", lambda *_: self._update_buttons())
         self._fill()

@@ -38,6 +38,7 @@ COLUMNS = (
 
 ICON_PLAYING = "media-playback-start-symbolic"
 ICON_PAUSED = "media-playback-pause-symbolic"
+GRIP_ICON = "spearmint-drag-handle-symbolic"
 
 
 # ---- formatting helpers ---------------------------------------------------
@@ -192,13 +193,19 @@ class TrackList(Gtk.ScrolledWindow):
         self.view = Gtk.TreeView()
         self.view.set_fixed_height_mode(True)   # much faster for big lists
         self.view.set_enable_search(False)
-        self.view.set_rubber_banding(True)
+        # Drag-to-select is handy in the library, but in the queue and
+        # playlists it would stop rows being dragged to a new position.
+        self.view.set_rubber_banding(mode == "library")
         self.view.get_selection().set_mode(Gtk.SelectionMode.MULTIPLE)
         self.view.connect("row-activated", self._on_row_activated)
         self.view.connect("button-press-event", self._on_button_press)
         self.view.connect("key-press-event", self._on_key_press)
+        self._grip_column = None
         if mode != "library":
             self.view.set_reorderable(True)
+            self._add_grip_column()
+            self.view.connect("motion-notify-event", self._on_motion)
+            self.view.connect("leave-notify-event", self._on_leave)
         self.add(self.view)
 
         self.columns = {}
@@ -238,6 +245,42 @@ class TrackList(Gtk.ScrolledWindow):
 
         TrackList.instances.append(self)
         self.connect("destroy", lambda *_: TrackList.instances.remove(self))
+
+    # ---- the drag handle ----------------------------------------------
+
+    def _add_grip_column(self):
+        """A column of drag handles, so it is obvious rows can be moved."""
+        renderer = Gtk.CellRendererPixbuf()
+        renderer.set_property("icon-name", GRIP_ICON)
+        renderer.set_property("sensitive", False)     # drawn faintly
+        column = Gtk.TreeViewColumn("", renderer)
+        column.set_sizing(Gtk.TreeViewColumnSizing.FIXED)
+        column.set_fixed_width(26)
+        self.view.append_column(column)
+        self._grip_column = column
+        self._cursor_name = None
+
+    def _set_cursor(self, name):
+        if name == self._cursor_name:
+            return
+        self._cursor_name = name
+        window = self.view.get_bin_window()
+        if window is None:
+            return
+        cursor = Gdk.Cursor.new_from_name(window.get_display(), name) \
+            if name else None
+        window.set_cursor(cursor)
+
+    def _on_motion(self, view, event):
+        """Show the 'grab' hand when the pointer is over a drag handle."""
+        hit = view.get_path_at_pos(int(event.x), int(event.y))
+        over_grip = hit is not None and hit[1] is self._grip_column
+        self._set_cursor("grab" if over_grip else None)
+        return False
+
+    def _on_leave(self, _view, _event):
+        self._set_cursor(None)
+        return False
 
     # ---- store handling -----------------------------------------------
 
@@ -332,68 +375,3 @@ class TrackList(Gtk.ScrolledWindow):
     def column_widths(self):
         return {key: column.get_width() for key, column in self.columns.items()
                 if column.get_visible() and column.get_width() > 0}
-
-
-# ---- the cover view -------------------------------------------------------
-
-class CoverView(Gtk.DrawingArea):
-    """Shows the current cover, square and as wide as the sidebar."""
-
-    def __init__(self):
-        super().__init__()
-        self._pixbuf = None
-        self.set_margin_start(8)
-        self.set_margin_end(8)
-        self.set_margin_bottom(8)
-        self.set_margin_top(8)
-        self.connect("draw", self._on_draw)
-
-    def set_pixbuf(self, pixbuf):
-        self._pixbuf = pixbuf
-        self.queue_draw()
-
-    def do_get_request_mode(self):
-        return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
-
-    def do_get_preferred_width(self):
-        return 100, 200
-
-    def do_get_preferred_height_for_width(self, width):
-        return width, width
-
-    def _on_draw(self, widget, cr):
-        width = widget.get_allocated_width()
-        height = widget.get_allocated_height()
-        if self._pixbuf is None:
-            self._draw_placeholder(cr, width, height)
-            return False
-        pw, ph = self._pixbuf.get_width(), self._pixbuf.get_height()
-        scale = min(width / pw, height / ph)
-        scaled = self._pixbuf.scale_simple(
-            max(1, int(pw * scale)), max(1, int(ph * scale)),
-            GdkPixbuf.InterpType.BILINEAR)
-        x = (width - scaled.get_width()) / 2
-        y = (height - scaled.get_height()) / 2
-        Gdk.cairo_set_source_pixbuf(cr, scaled, x, y)
-        cr.paint()
-        return False
-
-    def _draw_placeholder(self, cr, width, height):
-        context = self.get_style_context()
-        colour = context.get_color(context.get_state())
-        cr.set_source_rgba(colour.red, colour.green, colour.blue, 0.06)
-        cr.rectangle(0, 0, width, height)
-        cr.fill()
-        size = max(16, min(width, height) // 3)
-        theme = Gtk.IconTheme.get_default()
-        info = theme.lookup_icon("audio-x-generic-symbolic", size, 0)
-        if info is None:
-            return
-        try:
-            icon, _symbolic = info.load_symbolic_for_context(context)
-        except GLib.Error:
-            return
-        Gdk.cairo_set_source_pixbuf(
-            cr, icon, (width - icon.get_width()) / 2,
-            (height - icon.get_height()) / 2)
-        cr.paint_with_alpha(0.35)

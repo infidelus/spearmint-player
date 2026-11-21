@@ -25,7 +25,7 @@ mkdir -p "$APPS" "$ICONS" "$BIN"
 ln -sf "$HERE/spearmint-player" "$BIN/spearmint"
 chmod +x "$HERE/spearmint-player"
 
-cp "$HERE/data/spearmint.svg" "$ICONS/spearmint.svg"
+cp "$HERE/data/icons/hicolor/scalable/apps/spearmint.svg" "$ICONS/spearmint.svg"
 sed "s|@EXEC@|$HERE/spearmint-player|" "$HERE/data/spearmint.desktop" \
     > "$APPS/spearmint.desktop"
 

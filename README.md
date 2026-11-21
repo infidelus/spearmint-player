@@ -20,7 +20,11 @@ Working now:
   WMA, WAV, AIFF, APE and WavPack.
 - **Gapless playback**: live albums and DJ mixes flow from one track to the
   next without a pause.
-- **Play queue**: drag and drop to reorder, *Play Next*, *Add to Queue*,
+- **Player bar** along the bottom of the window: previous, rewind 10
+  seconds, play/pause, fast-forward 10 seconds, next, a seek bar, shuffle,
+  repeat and volume. Click the cover thumbnail to see it full size.
+- **Play queue**: drag a track by its handle (⋮⋮) to reorder, *Play Next*,
+  *Add to Queue*,
   shuffle and repeat (all tracks or the current track). The queue and your
   place in it are remembered between sessions.
 - **Playlists**: create, rename and delete them, and add tracks from the
@@ -30,6 +34,9 @@ Working now:
   columns.
 - **Cover art**: shows the embedded cover, or a `cover.jpg` / `folder.jpg`
   in the album folder.
+- **Notifications** (optional, in *Edit → Preferences → Playback*): a
+  pop-up with the title, artist and cover when a new track starts, while
+  Spearmint is in the background.
 - **Desktop integration**: the Cinnamon sound applet shows what is playing
   (with the cover) and has play/pause/next/previous buttons, and your
   keyboard's media keys work.
@@ -85,6 +92,8 @@ You can add more folders in *Edit → Preferences*.
 | Space | Play / pause |
 | Alt+Right | Next track |
 | Alt+Left | Previous track (or back to the start of the track) |
+| Alt+Shift+Right | Fast-forward 10 seconds |
+| Alt+Shift+Left | Rewind 10 seconds |
 | Ctrl+U | Shuffle on/off |
 | Ctrl+F | Search the library |
 | Ctrl+N | New playlist |

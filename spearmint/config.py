@@ -34,6 +34,7 @@ DEFAULTS = {
     "artist_list_width": 300,
     "hidden_columns": ["genre", "bitrate"],
     "column_widths": {},
+    "notify_track_change": False,
 }
 
 

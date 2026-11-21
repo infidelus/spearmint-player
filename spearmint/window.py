@@ -23,7 +23,7 @@ import gi
 
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
-from gi.repository import Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango  # noqa
 
 from spearmint import APP_NAME, playlists, tags  # noqa: E402
 from spearmint.config import CACHE_DIR, QUEUE_FILE, read_json  # noqa: E402
@@ -36,7 +36,7 @@ from spearmint.mpris import MprisService  # noqa: E402
 from spearmint.player import Player  # noqa: E402
 from spearmint.widgets import (ALL_COLUMNS, COL_DURATION, COL_ICON, COL_PATH,  # noqa
                                COL_PLAYED, COL_UID, ICON_PAUSED,
-                               ICON_PLAYING, CoverView, fill_store,
+                               ICON_PLAYING, fill_store,
                                TrackList, format_time, new_store,
                                pixbuf_from_bytes, row_to_track,
                                track_count_text, track_to_row)
@@ -44,6 +44,9 @@ from spearmint.widgets import (ALL_COLUMNS, COL_DURATION, COL_ICON, COL_PATH,  #
 # Kinds of row in the sidebar.
 SIDEBAR_LIBRARY, SIDEBAR_QUEUE, SIDEBAR_HEADER, SIDEBAR_PLAYLIST = range(4)
 
+THUMBNAIL_SIZE = 44        # cover in the player bar, in pixels
+COVER_POPOVER_SIZE = 500   # cover shown when the thumbnail is clicked
+SKIP_SECONDS = 10          # how far rewind and fast-forward jump
 RESTART_THRESHOLD = 3      # 'Previous' restarts the track after 3 seconds
 MAX_FAILED_IN_A_ROW = 10   # stop skipping after this many unplayable files
 
@@ -132,7 +135,6 @@ class MainWindow(Gtk.ApplicationWindow):
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.add(outer)
         outer.pack_start(self._build_menubar(), False, False, 0)
-        outer.pack_start(self._build_toolbar(), False, False, 0)
 
         self.main_paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
         outer.pack_start(self.main_paned, True, True, 0)
@@ -146,6 +148,8 @@ class MainWindow(Gtk.ApplicationWindow):
 
         outer.pack_start(Gtk.Separator(), False, False, 0)
         outer.pack_start(self._build_statusbar(), False, False, 0)
+        outer.pack_start(Gtk.Separator(), False, False, 0)
+        outer.pack_start(self._build_player_bar(), False, False, 0)
         outer.show_all()
 
     # ---- menu bar -------------------------------------------------------
@@ -197,6 +201,10 @@ class MainWindow(Gtk.ApplicationWindow):
         self._menu_item(play_menu, "P_revious", self.previous_track,
                         "<Alt>Left")
         self._menu_item(play_menu, "_Next", self.next_track, "<Alt>Right")
+        self._menu_item(play_menu, "Re_wind", self.rewind,
+                        "<Alt><Shift>Left")
+        self._menu_item(play_menu, "_Fast-forward", self.fast_forward,
+                        "<Alt><Shift>Right")
         self._menu_item(play_menu, "_Stop", self.stop)
         play_menu.append(Gtk.SeparatorMenuItem())
 
@@ -233,12 +241,22 @@ class MainWindow(Gtk.ApplicationWindow):
         self._menu_item(help_menu, "_About", self.show_about)
         return bar
 
-    # ---- toolbar --------------------------------------------------------
+    # ---- player bar (along the bottom of the window) --------------------
 
-    def _build_toolbar(self):
+    def _build_player_bar(self):
+        """cover | title and artist | previous, play, next | seek bar |
+        shuffle, repeat, volume"""
         toolbar = Gtk.Toolbar()
-        toolbar.get_style_context().add_class("primary-toolbar")
         toolbar.set_icon_size(Gtk.IconSize.LARGE_TOOLBAR)
+        toolbar.get_style_context().add_class("spearmint-player-bar")
+
+        def add_widget(widget, expand=False, margin_start=0):
+            item = Gtk.ToolItem()
+            item.set_expand(expand)
+            item.set_margin_start(margin_start)
+            item.add(widget)
+            toolbar.insert(item, -1)
+            return item
 
         def tool_button(icon, tooltip, callback):
             button = Gtk.ToolButton(icon_name=icon)
@@ -247,22 +265,54 @@ class MainWindow(Gtk.ApplicationWindow):
             toolbar.insert(button, -1)
             return button
 
-        tool_button("media-skip-backward-symbolic", "Previous",
-                    self.previous_track)
-        self.play_button = tool_button("media-playback-start-symbolic",
-                                       "Play", self.play_pause)
-        tool_button("media-skip-forward-symbolic", "Next", self.next_track)
-        toolbar.insert(Gtk.SeparatorToolItem(draw=False), -1)
+        # Cover thumbnail: click it to see the cover full size.
+        self.cover_button = Gtk.Button()
+        self.cover_button.set_relief(Gtk.ReliefStyle.NONE)
+        self.cover_button.set_valign(Gtk.Align.CENTER)
+        self.cover_button.set_tooltip_text("Show the cover")
+        self.cover_thumbnail = Gtk.Image()
+        self.cover_thumbnail.set_size_request(THUMBNAIL_SIZE, THUMBNAIL_SIZE)
+        self.cover_button.add(self.cover_thumbnail)
+        self.cover_button.connect("clicked", self._show_cover_popover)
+        add_widget(self.cover_button)
 
-        # Now playing, with the seek bar underneath
-        middle = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        middle.set_valign(Gtk.Align.CENTER)
+        self.cover_popover = Gtk.Popover.new(self.cover_button)
+        self.cover_popover.set_position(Gtk.PositionType.TOP)
+        self.cover_large = Gtk.Image()
+        self.cover_large.set_margin_start(6)
+        self.cover_large.set_margin_end(6)
+        self.cover_large.set_margin_top(6)
+        self.cover_large.set_margin_bottom(6)
+        self.cover_large.show()
+        self.cover_popover.add(self.cover_large)
+
+        # Title, and artist and album underneath
         self.now_playing_label = Gtk.Label(xalign=0)
         self.now_playing_label.set_ellipsize(Pango.EllipsizeMode.END)
-        self.now_playing_label.set_margin_start(4)
-        middle.pack_start(self.now_playing_label, False, False, 0)
+        self.now_playing_label.set_width_chars(28)
+        self.now_playing_label.set_max_width_chars(28)
+        self.now_playing_label.set_valign(Gtk.Align.CENTER)
+        add_widget(self.now_playing_label, margin_start=4)
+        toolbar.insert(Gtk.SeparatorToolItem(draw=False), -1)
 
+        tool_button("media-skip-backward-symbolic", "Previous track",
+                    self.previous_track)
+        self.rewind_button = tool_button(
+            "media-seek-backward-symbolic",
+            f"Rewind {SKIP_SECONDS} seconds", self.rewind)
+        self.play_button = tool_button("media-playback-start-symbolic",
+                                       "Play", self.play_pause)
+        self.forward_button = tool_button(
+            "media-seek-forward-symbolic",
+            f"Fast-forward {SKIP_SECONDS} seconds", self.fast_forward)
+        tool_button("media-skip-forward-symbolic", "Next track",
+                    self.next_track)
+        self.rewind_button.set_sensitive(False)
+        self.forward_button.set_sensitive(False)
+
+        # Seek bar, with the times either side
         seek_row = Gtk.Box(spacing=6)
+        seek_row.set_valign(Gtk.Align.CENTER)
         self.position_label = Gtk.Label(label="0:00")
         self.position_label.set_width_chars(7)
         self.position_label.set_xalign(1)
@@ -280,13 +330,7 @@ class MainWindow(Gtk.ApplicationWindow):
         seek_row.pack_start(self.position_label, False, False, 0)
         seek_row.pack_start(self.seek_scale, True, True, 0)
         seek_row.pack_start(self.duration_label, False, False, 0)
-        middle.pack_start(seek_row, False, False, 0)
-
-        middle_item = Gtk.ToolItem()
-        middle_item.set_expand(True)
-        middle_item.add(middle)
-        toolbar.insert(middle_item, -1)
-        toolbar.insert(Gtk.SeparatorToolItem(draw=False), -1)
+        add_widget(seek_row, expand=True, margin_start=6)
 
         self.shuffle_button = Gtk.ToggleToolButton(
             icon_name="media-playlist-shuffle-symbolic")
@@ -312,17 +356,16 @@ class MainWindow(Gtk.ApplicationWindow):
         self.volume_scale = Gtk.Scale.new_with_range(
             Gtk.Orientation.HORIZONTAL, 0, 1, 0.02)
         self.volume_scale.set_draw_value(False)
-        self.volume_scale.set_size_request(120, -1)
+        self.volume_scale.set_size_request(110, -1)
         self.volume_scale.set_value(self.settings.get("volume"))
         self.volume_scale.connect("value-changed", self._on_volume_scale)
         volume_box.pack_start(self.mute_button, False, False, 0)
         volume_box.pack_start(self.volume_scale, False, False, 0)
-        volume_item = Gtk.ToolItem()
-        volume_item.set_margin_start(6)
-        volume_item.add(volume_box)
-        toolbar.insert(volume_item, -1)
+        add_widget(volume_box, margin_start=6)
+
         self._show_volume_icon()
         self._show_now_playing()
+        self._set_cover(None)
         return toolbar
 
     # ---- sidebar --------------------------------------------------------
@@ -380,10 +423,6 @@ class MainWindow(Gtk.ApplicationWindow):
         add_button.connect("clicked", lambda *_: self.new_playlist())
         bar.pack_start(add_button, False, False, 0)
         box.pack_start(bar, False, False, 0)
-
-        box.pack_start(Gtk.Separator(), False, False, 0)
-        self.cover_view = CoverView()
-        box.pack_start(self.cover_view, False, False, 0)
         return box
 
     def _sidebar_text(self, column, cell, model, it, _data):
@@ -1276,6 +1315,25 @@ class MainWindow(Gtk.ApplicationWindow):
         else:
             self.seek_to(0)
 
+    def rewind(self):
+        self.skip_by(-SKIP_SECONDS)
+
+    def fast_forward(self):
+        self.skip_by(SKIP_SECONDS)
+
+    def skip_by(self, seconds):
+        """Jump forwards or backwards within the current track. Going past
+        the end moves on to the next track."""
+        if self.playback_state == "stopped":
+            return
+        position = self.player.position() + seconds
+        duration = self.player.duration()
+        if duration and position >= duration:
+            self.next_track()
+        else:
+            self.seek_to(max(0.0, position))
+            self.position_label.set_text(format_time(max(0.0, position)))
+
     def seek_to(self, seconds):
         self.player.seek(seconds)
         self.mpris.seeked(seconds)
@@ -1393,6 +1451,8 @@ class MainWindow(Gtk.ApplicationWindow):
             else "media-playback-start-symbolic")
         self.play_button.set_tooltip_text("Pause" if playing else "Play")
         self.seek_scale.set_sensitive(state != "stopped")
+        self.rewind_button.set_sensitive(state != "stopped")
+        self.forward_button.set_sensitive(state != "stopped")
         self._mark_playing_rows()
         self.mpris.notify("PlaybackStatus", "CanSeek")
         if state == "stopped":
@@ -1425,7 +1485,29 @@ class MainWindow(Gtk.ApplicationWindow):
         self._show_cover()
         self._mark_playing_rows()
         self.mpris.notify("Metadata", "CanSeek")
+        self._notify_track()
         self._schedule_queue_save()
+
+    def _notify_track(self):
+        """Pop up a desktop notification for the new track, if wanted.
+        Nothing is shown while you are looking at Spearmint itself."""
+        track = self.current_track
+        if not track or not self.settings.get("notify_track_change"):
+            return
+        if self.is_active():
+            return
+        notification = Gio.Notification.new(track["title"] or "")
+        details = [part for part in (track.get("artist"), track.get("album"))
+                   if part]
+        notification.set_body("\n".join(details))
+        if self.current_cover_file:
+            notification.set_icon(Gio.FileIcon.new(
+                Gio.File.new_for_path(self.current_cover_file)))
+        else:
+            notification.set_icon(Gio.ThemedIcon.new("spearmint"))
+        # Using the same ID each time replaces the previous notification
+        # rather than piling them up.
+        self.app.send_notification("now-playing", notification)
 
     # ---- showing what is playing --------------------------------------
 
@@ -1452,9 +1534,30 @@ class MainWindow(Gtk.ApplicationWindow):
     def _show_cover(self):
         track = self.current_track
         data = tags.find_cover(track["path"]) if track else None
-        pixbuf = pixbuf_from_bytes(data, 600)
-        self.cover_view.set_pixbuf(pixbuf)
+        pixbuf = pixbuf_from_bytes(data, COVER_POPOVER_SIZE)
+        self._set_cover(pixbuf)
         self._write_cover_for_desktop(data if pixbuf else None)
+
+    def _set_cover(self, pixbuf):
+        """Show a cover in the player bar (or a music note if none)."""
+        self._cover_pixbuf = pixbuf
+        if pixbuf is None:
+            self.cover_thumbnail.set_from_icon_name(
+                "audio-x-generic-symbolic", Gtk.IconSize.DND)
+            self.cover_button.set_sensitive(False)
+            self.cover_popover.popdown()
+            return
+        scale = THUMBNAIL_SIZE / max(pixbuf.get_width(), pixbuf.get_height())
+        self.cover_thumbnail.set_from_pixbuf(pixbuf.scale_simple(
+            max(1, int(pixbuf.get_width() * scale)),
+            max(1, int(pixbuf.get_height() * scale)),
+            GdkPixbuf.InterpType.BILINEAR))
+        self.cover_large.set_from_pixbuf(pixbuf)
+        self.cover_button.set_sensitive(True)
+
+    def _show_cover_popover(self, _button):
+        if self._cover_pixbuf is not None:
+            self.cover_popover.popup()
 
     @staticmethod
     def _remove_old_cover_files():
@@ -1657,6 +1760,7 @@ class MainWindow(Gtk.ApplicationWindow):
     def show_preferences(self):
         dialog = PreferencesDialog(self, self.settings)
         dialog.run()
+        self.settings.save()
         if dialog.changed():
             self.settings.set("music_folders", dialog.folders)
             self.settings.save()
