@@ -35,6 +35,7 @@ from spearmint.library import (UNKNOWN_ALBUM, Library,  # noqa: E402
 from spearmint.mpris import MprisService  # noqa: E402
 from spearmint.notifications import Notifier  # noqa: E402
 from spearmint.player import Player  # noqa: E402
+from spearmint.tageditor import ReviewDialog, TagEditorDialog  # noqa
 from spearmint.widgets import (ALL_COLUMNS, COL_DURATION, COL_ICON, COL_PATH,  # noqa
                                COL_PLAYED, COL_UID, ICON_PAUSED,
                                ICON_PLAYING, fill_store,
@@ -193,6 +194,9 @@ class MainWindow(Gtk.ApplicationWindow):
         edit_menu = top("_Edit")
         self._menu_item(edit_menu, "_Find in Library", self.focus_search,
                         "<Control>f")
+        edit_menu.append(Gtk.SeparatorMenuItem())
+        self._menu_item(edit_menu, "Edit _Tags…", self.edit_selected_tags,
+                        "<Alt>Return")
         edit_menu.append(Gtk.SeparatorMenuItem())
         self._menu_item(edit_menu, "_Preferences", self.show_preferences)
 
@@ -799,6 +803,10 @@ class MainWindow(Gtk.ApplicationWindow):
             menu, "Add to _Queue",
             lambda: self.add_to_queue(self.library_list.all_rows()))
         self._add_playlist_submenu(menu, self.library_list.all_rows)
+        menu.append(Gtk.SeparatorMenuItem())
+        self._add_menu_item(
+            menu, "Edit _Tags…",
+            lambda: self.edit_tags(self.library_list.all_rows()))
         menu.show_all()
         menu.popup_at_pointer(event)
         return True
@@ -1024,12 +1032,145 @@ class MainWindow(Gtk.ApplicationWindow):
             menu, lambda: rows,
             exclude=self._current_playlist if kind == "playlist" else None)
         menu.append(Gtk.SeparatorMenuItem())
+        self._add_menu_item(menu, "Edit _Tags…",
+                            lambda: self.edit_tags(rows))
         self._add_menu_item(menu, "Open Containing _Folder",
                             lambda: self.open_folder(rows[0][COL_PATH]))
         if kind == "queue":
             self._add_menu_item(menu, "_Clear Queue", self.clear_queue)
         menu.show_all()
         menu.popup_at_pointer(event)
+
+    # =====================================================================
+    # Editing tags
+    # =====================================================================
+
+    def edit_selected_tags(self):
+        lists = {"library": self.library_list, "queue": self.queue_list,
+                 "playlist": self.playlist_list}
+        track_list = lists.get(self.stack.get_visible_child_name())
+        rows = track_list.selected_rows() if track_list else []
+        if rows:
+            self.edit_tags(rows)
+        else:
+            self.show_message("Select the tracks you want to edit first.")
+
+    def edit_tags(self, rows):
+        """Open the tag editor for some tracks, review, then write."""
+        paths = list(dict.fromkeys(row[COL_PATH] for row in rows))
+        originals, unreadable = [], []
+        for path in paths:
+            try:
+                originals.append((path, tags.read_editable(path)))
+            except tags.TagError as error:
+                unreadable.append(f"{os.path.basename(path)}: {error}")
+        if unreadable:
+            self._show_error("Some files cannot be edited",
+                             "\n".join(unreadable[:20]))
+        if not originals:
+            return
+
+        editor = TagEditorDialog(self, originals, self.library.genres())
+        changes = None
+        while True:
+            if editor.run() != Gtk.ResponseType.OK:
+                break
+            problem = editor.validate()
+            if problem:
+                self._show_error("Please check the numbers", problem,
+                                 parent=editor)
+                continue
+            proposed = editor.changes()
+            if not proposed:
+                self._show_error("Nothing has changed",
+                                 "The tags are the same as before.",
+                                 parent=editor, kind=Gtk.MessageType.INFO)
+                continue
+            review = ReviewDialog(editor, proposed)
+            confirmed = review.run() == Gtk.ResponseType.OK
+            review.destroy()
+            if confirmed:
+                changes = proposed
+                break
+        editor.destroy()
+        if changes:
+            self._write_tag_changes(changes)
+
+    def _write_tag_changes(self, changes):
+        # A file that is playing is stopped while it is rewritten, then
+        # carries on from the same point.
+        resume = None
+        if self.playback_state != "stopped" and \
+                self.player.current_path in changes:
+            resume = (self.player.position(), self.playback_state)
+            self.player.stop()
+
+        self.get_window().set_cursor(Gdk.Cursor.new_from_name(
+            self.get_display(), "wait"))
+        written, failures = [], []
+        for count, (path, differences) in enumerate(changes.items(), 1):
+            try:
+                tags.write_tags(path, {field: new for field, (_old, new)
+                                       in differences.items()})
+                written.append(path)
+            except tags.TagError as error:
+                failures.append(f"{os.path.basename(path)}: {error}")
+            if count % 10 == 0:
+                self.status_label.set_text(
+                    f"Writing tags… {count:,} of {len(changes):,}")
+                while Gtk.events_pending():
+                    Gtk.main_iteration()
+        self.get_window().set_cursor(None)
+
+        self.library.refresh_files(written)
+        self._after_tags_changed(written)
+        if resume:
+            it = self._find_uid(self.current_uid)
+            if it is not None:
+                position, state = resume
+                self.play_queue_row(it, position, remember=False)
+                if state == "paused":
+                    self.pause()
+        if written:
+            self.show_message(f"Updated the tags of {len(written):,} "
+                              f"file{'s' if len(written) != 1 else ''}.")
+        if failures:
+            self._show_error(
+                f"{len(failures):,} file{'s' if len(failures) != 1 else ''}"
+                " could not be changed", "\n".join(failures[:20]))
+
+    def _after_tags_changed(self, paths):
+        """Show new tags everywhere: library, queue, playlist, player bar
+        and the Cinnamon sound applet."""
+        if not paths:
+            return
+        tracks = {t["path"]: t for t in self.library.tracks_by_paths(paths)}
+        for row in self.queue_store:
+            track = tracks.get(row[COL_PATH])
+            if track is None:
+                continue
+            new = track_to_row(track)
+            for column in (COL_ICON, COL_PLAYED, COL_UID):
+                new[column] = row[column]
+            self.queue_store.set(row.iter, ALL_COLUMNS, new)
+        if self.current_track and self.current_track["path"] in tracks:
+            self.current_track = row_to_track(
+                track_to_row(tracks[self.current_track["path"]]))
+            self._show_now_playing()
+            self.mpris.notify("Metadata")
+        self._refresh_library()
+        if self._current_playlist:
+            self._open_playlist(self._current_playlist)
+        self._schedule_queue_save()
+
+    def _show_error(self, message, detail, parent=None,
+                    kind=Gtk.MessageType.WARNING):
+        dialog = Gtk.MessageDialog(
+            transient_for=parent or self, modal=True, message_type=kind,
+            buttons=Gtk.ButtonsType.CLOSE, text=message)
+        dialog.format_secondary_text(detail)
+        dialog.run()
+        dialog.destroy()
 
     def open_folder(self, path):
         uri = Gio.File.new_for_path(os.path.dirname(path)).get_uri()

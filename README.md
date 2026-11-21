@@ -38,6 +38,12 @@ Working now:
   presets (Rock, Pop, Jazz, Classical, Bass Boost, Vocal, Loudness and
   more). Save your own presets too. Open it from the button in the player
   bar or *Playback → Equaliser* (Ctrl+E).
+- **Tag editing**: right-click tracks and choose *Edit Tags…* (or
+  Alt+Enter). Edit one track or many at once; with several selected,
+  fields that differ are only changed if you type in them, and *Number
+  Tracks* numbers them 1, 2, 3… in order. Every change is listed for you
+  to check before anything is written, and only the fields you change are
+  touched (cover art and other tags are kept).
 - **Notifications** (optional, in *Edit → Preferences → Playback*): a
   pop-up with the title, artist and cover when a new track starts while
   Spearmint is in the background.
@@ -47,10 +53,13 @@ Working now:
 
 Planned:
 
-- Tag editing, and renaming files from a pattern (Puddletag-style, e.g.
+- Renaming files from a pattern (Puddletag-style, e.g.
   `%artist%/%year% - %album%/%track% - %title%`)
 - MusicBrainz look-up by search or CD barcode
 - Fetching and embedding cover art (from the Cover Art Archive) and lyrics
+- Optionally offering to tag new albums that arrive without tags, and
+  fetch their artwork
+- An option to minimise to the system tray
 
 ## Installing on Linux Mint
 
@@ -101,6 +110,7 @@ You can add more folders in *Edit → Preferences*.
 | Ctrl+U | Shuffle on/off |
 | Ctrl+E | Equaliser |
 | Ctrl+F | Search the library |
+| Alt+Enter | Edit the tags of the selected tracks |
 | Ctrl+N | New playlist |
 | Ctrl+S | Save the queue as a playlist |
 | Delete | Remove the selected tracks from the queue or playlist |
@@ -116,8 +126,9 @@ You can add more folders in *Edit → Preferences*.
 | Playlists | `~/.local/share/spearmint/playlists/` |
 | Saved queue | `~/.local/share/spearmint/queue.json` |
 
-Spearmint only ever *reads* your music files at the moment. The library
-database can be deleted safely; it is rebuilt on the next scan.
+Spearmint only changes your music files when you edit tags, and always
+shows you the changes first. The library database can be deleted safely;
+it is rebuilt on the next scan.
 
 ## Project layout
 
@@ -128,8 +139,9 @@ database can be deleted safely; it is rebuilt on the next scan.
 | `spearmint/window.py` | The main window, and what plays when |
 | `spearmint/player.py` | Playback, using GStreamer |
 | `spearmint/equaliser.py` | Equaliser presets and window |
+| `spearmint/tageditor.py` | The tag editor and "review changes" window |
 | `spearmint/library.py` | The library database and folder scanner |
-| `spearmint/tags.py` | Reading tags and cover art, using Mutagen |
+| `spearmint/tags.py` | Reading and writing tags and cover art, using Mutagen |
 | `spearmint/playlists.py` | Loading and saving playlists |
 | `spearmint/mpris.py` | Talking to the Cinnamon sound applet and media keys |
 | `spearmint/notifications.py` | "Now playing" desktop notifications |

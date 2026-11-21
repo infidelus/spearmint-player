@@ -89,6 +89,36 @@ def track_from_file(path):
     return info
 
 
+def store_track(db, path, stat, info):
+    """Add a track to the database, or update it if already there."""
+    db.execute(
+        """
+        INSERT INTO tracks (path, mtime, size, title, artist, albumartist,
+            album, browse_artist, tracknumber, discnumber, year, genre,
+            duration, format, bitrate, samplerate, added)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(path) DO UPDATE SET
+            mtime=excluded.mtime, size=excluded.size,
+            title=excluded.title, artist=excluded.artist,
+            albumartist=excluded.albumartist, album=excluded.album,
+            browse_artist=excluded.browse_artist,
+            tracknumber=excluded.tracknumber,
+            discnumber=excluded.discnumber, year=excluded.year,
+            genre=excluded.genre, duration=excluded.duration,
+            format=excluded.format, bitrate=excluded.bitrate,
+            samplerate=excluded.samplerate
+        """,
+        (
+            path, stat.st_mtime, stat.st_size, info["title"],
+            info["artist"], info["albumartist"], info["album"],
+            browse_artist_for(info), info["tracknumber"],
+            info["discnumber"], info["year"], info["genre"],
+            info["duration"], info["format"], info["bitrate"],
+            info["samplerate"], time.time(),
+        ),
+    )
+
+
 class Library:
     """Read access to the library for the user interface."""
 
@@ -159,6 +189,34 @@ class Library:
         where, params = self._filters(artist, album, search)
         rows = self.db.execute(TRACK_SELECT + where + TRACK_ORDER, params)
         return [row_to_track(row) for row in rows]
+
+    def genres(self):
+        rows = self.db.execute(
+            "SELECT DISTINCT genre FROM tracks WHERE IFNULL(genre, '') != ''"
+            " ORDER BY genre COLLATE NOCASE")
+        return [row[0] for row in rows]
+
+    def refresh_files(self, paths):
+        """Re-read the tags of some files (after editing them) and update
+        the database. Files outside the library are ignored."""
+        known = set()
+        for start in range(0, len(paths), 500):
+            chunk = list(paths)[start:start + 500]
+            marks = ",".join("?" * len(chunk))
+            known.update(row[0] for row in self.db.execute(
+                f"SELECT path FROM tracks WHERE path IN ({marks})", chunk))
+        for path in paths:
+            if path not in known:
+                continue
+            info = tags.read_tags(path)
+            if info is None:
+                continue
+            try:
+                stat = os.stat(path)
+            except OSError:
+                continue
+            store_track(self.db, path, stat, info)
+        self.db.commit()
 
     def tracks_by_paths(self, paths):
         """Look tracks up by file path, keeping the order given. Files that
@@ -264,7 +322,7 @@ class Scanner(threading.Thread):
             if info is None:
                 summary["failed"] += 1
                 continue
-            self._store(db, path, stat, info)
+            store_track(db, path, stat, info)
             summary["updated" if previous else "added"] += 1
             pending += 1
             if pending >= self.BATCH_SIZE:
@@ -299,32 +357,3 @@ class Scanner(threading.Thread):
         summary["removed"] = len(doomed)
         db.commit()
         db.close()
-
-    @staticmethod
-    def _store(db, path, stat, info):
-        db.execute(
-            """
-            INSERT INTO tracks (path, mtime, size, title, artist, albumartist,
-                album, browse_artist, tracknumber, discnumber, year, genre,
-                duration, format, bitrate, samplerate, added)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(path) DO UPDATE SET
-                mtime=excluded.mtime, size=excluded.size,
-                title=excluded.title, artist=excluded.artist,
-                albumartist=excluded.albumartist, album=excluded.album,
-                browse_artist=excluded.browse_artist,
-                tracknumber=excluded.tracknumber,
-                discnumber=excluded.discnumber, year=excluded.year,
-                genre=excluded.genre, duration=excluded.duration,
-                format=excluded.format, bitrate=excluded.bitrate,
-                samplerate=excluded.samplerate
-            """,
-            (
-                path, stat.st_mtime, stat.st_size, info["title"],
-                info["artist"], info["albumartist"], info["album"],
-                browse_artist_for(info), info["tracknumber"],
-                info["discnumber"], info["year"], info["genre"],
-                info["duration"], info["format"], info["bitrate"],
-                info["samplerate"], time.time(),
-            ),
-        )

@@ -293,3 +293,324 @@ def find_cover(path):
         except OSError:
             pass
     return None
+
+
+# --------------------------------------------------------------------------
+# Editing tags
+# --------------------------------------------------------------------------
+#
+# Only the fields you change are touched: everything else in the file
+# (cover art, lyrics, ReplayGain, MusicBrainz IDs and so on) is left alone.
+
+# The fields the tag editor offers, in the order it shows them.
+EDIT_FIELDS = (
+    "title", "artist", "albumartist", "album", "year",
+    "tracknumber", "tracktotal", "discnumber", "disctotal",
+    "genre", "composer", "comment",
+)
+
+FIELD_NAMES = {
+    "title": "Title", "artist": "Artist", "albumartist": "Album artist",
+    "album": "Album", "year": "Year", "tracknumber": "Track",
+    "tracktotal": "Total tracks", "discnumber": "Disc",
+    "disctotal": "Total discs", "genre": "Genre", "composer": "Composer",
+    "comment": "Comment",
+}
+
+EXTRA_ALIASES = {
+    "composer": ("composer", "tcom", "©wrt", "wm/composer"),
+    "comment": ("comment", "description", "©cmt"),
+    "tracktotal": ("tracktotal", "totaltracks"),
+    "disctotal": ("disctotal", "totaldiscs"),
+}
+
+
+# Other names the same field may be stored under in Vorbis comments and
+# APEv2 tags. When a field is written, these are removed so that an old
+# value under another name cannot linger.
+ALTERNATIVE_KEYS = {
+    "title": ("title",),
+    "artist": ("artist",),
+    "albumartist": ("albumartist", "album artist", "album_artist"),
+    "album": ("album",),
+    "year": ("date", "year"),
+    "genre": ("genre",),
+    "composer": ("composer",),
+    "comment": ("comment", "description"),
+    "tracknumber": ("tracknumber", "track"),
+    "tracktotal": ("tracktotal", "totaltracks"),
+    "discnumber": ("discnumber", "disc"),
+    "disctotal": ("disctotal", "totaldiscs"),
+}
+
+
+def _remove_field(tags, field):
+    """Remove a field, under any of its names, ignoring case."""
+    names = ALTERNATIVE_KEYS[field]
+    for key in list(tags.keys()):
+        if str(key).lower() in names:
+            del tags[key]
+
+
+class TagError(Exception):
+    """A file's tags could not be read or written."""
+
+
+def _split_pair(text):
+    """'3/12' -> ('3', '12'); '3' -> ('3', '')"""
+    number, _slash, total = (text or "").partition("/")
+    return _first_digits(number), _first_digits(total)
+
+
+def _first_digits(text):
+    match = re.match(r"\s*(\d+)", text or "")
+    return str(int(match.group(1))) if match else ""
+
+
+def read_editable(path):
+    """All the editable fields of a file, as strings ('' if not set)."""
+    try:
+        audio = mutagen.File(path)
+    except Exception as error:
+        raise TagError(str(error)) from error
+    if audio is None:
+        raise TagError("This kind of file is not supported.")
+    return _editable_from(audio)
+
+
+def _editable_from(audio):
+    tags = audio.tags
+    gathered = _gather_tags(tags)
+
+    def first(aliases):
+        for alias in aliases:
+            values = gathered.get(alias)
+            if values:
+                return values[0].strip()
+        return ""
+
+    values = {field: first(FIELD_ALIASES[field]) for field in
+              ("title", "artist", "albumartist", "album", "genre")}
+    values["year"] = first(FIELD_ALIASES["year"])
+    values["composer"] = first(EXTRA_ALIASES["composer"])
+    values["comment"] = first(EXTRA_ALIASES["comment"])
+    if not values["comment"]:
+        # ID3 comments are stored as COMM:<description>:<language>; the
+        # main comment is the one with no description.
+        for key, found in gathered.items():
+            if key.startswith("comm::"):
+                values["comment"] = found[0].strip()
+                break
+
+    track, track_total = _split_pair(first(FIELD_ALIASES["tracknumber"]))
+    disc, disc_total = _split_pair(first(FIELD_ALIASES["discnumber"]))
+    # M4A keeps (number, total) pairs rather than text.
+    if tags is not None and hasattr(tags, "get"):
+        for key, target in (("trkn", "track"), ("disk", "disc")):
+            pair = _safe_get(tags, key)
+            if pair and isinstance(pair[0], tuple):
+                number, total = pair[0]
+                if target == "track":
+                    track = str(number) if number else ""
+                    track_total = str(total) if total else ""
+                else:
+                    disc = str(number) if number else ""
+                    disc_total = str(total) if total else ""
+    values["tracknumber"] = track
+    values["tracktotal"] = first(EXTRA_ALIASES["tracktotal"]) or track_total
+    values["discnumber"] = disc
+    values["disctotal"] = first(EXTRA_ALIASES["disctotal"]) or disc_total
+    values["tracktotal"] = _first_digits(values["tracktotal"])
+    values["disctotal"] = _first_digits(values["disctotal"])
+    return values
+
+
+def _safe_get(tags, key):
+    try:
+        return tags.get(key)
+    except Exception:
+        return None
+
+
+def write_tags(path, changes):
+    """Write the changed fields to a file. 'changes' maps field names from
+    EDIT_FIELDS to their new text; an empty string removes the field."""
+    from mutagen._vorbis import VComment
+    from mutagen.apev2 import APEv2
+    from mutagen.asf import ASFTags
+    from mutagen.id3 import ID3
+    from mutagen.mp4 import MP4Tags
+
+    try:
+        audio = mutagen.File(path)
+    except Exception as error:
+        raise TagError(str(error)) from error
+    if audio is None:
+        raise TagError("This kind of file is not supported.")
+    if audio.tags is None:
+        try:
+            audio.add_tags()
+        except Exception as error:
+            raise TagError(f"Cannot add tags: {error}") from error
+
+    merged = _editable_from(audio)
+    merged.update(changes)
+    tags = audio.tags
+    save_options = {}
+
+    if isinstance(tags, ID3):
+        _write_id3(tags, changes, merged)
+        # Keep the ID3 version the file already uses (2.3 is common and
+        # is what older players and Windows understand best).
+        if tags.version[:2] == (2, 3):
+            save_options["v2_version"] = 3
+    elif isinstance(tags, VComment):
+        _write_vorbis(tags, changes, merged)
+    elif isinstance(tags, MP4Tags):
+        _write_mp4(tags, changes, merged)
+    elif isinstance(tags, ASFTags):
+        _write_asf(tags, changes, merged)
+    elif isinstance(tags, APEv2):
+        _write_ape(tags, changes, merged)
+    else:
+        raise TagError("Spearmint cannot write tags to this kind of file.")
+
+    try:
+        audio.save(**save_options)
+    except Exception as error:
+        raise TagError(str(error)) from error
+
+
+def _pair_text(number, total):
+    if not number:
+        return ""
+    return f"{number}/{total}" if total else number
+
+
+def _pairs_changed(changes):
+    return ("tracknumber" in changes or "tracktotal" in changes,
+            "discnumber" in changes or "disctotal" in changes)
+
+
+def _write_id3(tags, changes, merged):
+    from mutagen.id3 import COMM, Frames
+
+    frames = {"title": "TIT2", "artist": "TPE1", "albumartist": "TPE2",
+              "album": "TALB", "year": "TDRC", "genre": "TCON",
+              "composer": "TCOM"}
+    for field, frame_id in frames.items():
+        if field in changes:
+            tags.delall(frame_id)
+            if field == "year":
+                tags.delall("TYER")       # the older ID3v2.3 year frame
+            if changes[field]:
+                tags.add(Frames[frame_id](encoding=3, text=[changes[field]]))
+    if "comment" in changes:
+        for key in [k for k in tags.keys() if k.startswith("COMM::")]:
+            del tags[key]
+        if changes["comment"]:
+            tags.add(COMM(encoding=3, lang="eng", desc="",
+                          text=[changes["comment"]]))
+    track_changed, disc_changed = _pairs_changed(changes)
+    for changed, frame_id, number, total in (
+            (track_changed, "TRCK", "tracknumber", "tracktotal"),
+            (disc_changed, "TPOS", "discnumber", "disctotal")):
+        if changed:
+            tags.delall(frame_id)
+            text = _pair_text(merged[number], merged[total])
+            if text:
+                tags.add(Frames[frame_id](encoding=3, text=[text]))
+
+
+def _write_vorbis(tags, changes, merged):
+    keys = {"title": "TITLE", "artist": "ARTIST",
+            "albumartist": "ALBUMARTIST", "album": "ALBUM", "year": "DATE",
+            "genre": "GENRE", "composer": "COMPOSER", "comment": "COMMENT",
+            "tracknumber": "TRACKNUMBER", "tracktotal": "TRACKTOTAL",
+            "discnumber": "DISCNUMBER", "disctotal": "DISCTOTAL"}
+    track_changed, disc_changed = _pairs_changed(changes)
+    fields = set(changes)
+    # Write track and disc numbers as separate number and total fields,
+    # replacing any older '3/12' style or TOTALTRACKS fields.
+    if track_changed:
+        fields |= {"tracknumber", "tracktotal"}
+    if disc_changed:
+        fields |= {"discnumber", "disctotal"}
+    for field in fields:
+        _remove_field(tags, field)
+        if merged.get(field):
+            tags[keys[field]] = [merged[field]]
+
+
+def _write_mp4(tags, changes, merged):
+    keys = {"title": "©nam", "artist": "©ART",
+            "albumartist": "aART", "album": "©alb",
+            "year": "©day", "genre": "©gen",
+            "composer": "©wrt", "comment": "©cmt"}
+    for field, key in keys.items():
+        if field in changes:
+            tags.pop(key, None)
+            if field == "genre":
+                tags.pop("gnre", None)    # an older, numbered genre
+            if changes[field]:
+                tags[key] = [changes[field]]
+    track_changed, disc_changed = _pairs_changed(changes)
+    for changed, key, number, total in (
+            (track_changed, "trkn", "tracknumber", "tracktotal"),
+            (disc_changed, "disk", "discnumber", "disctotal")):
+        if changed:
+            tags.pop(key, None)
+            if merged[number]:
+                tags[key] = [(int(merged[number]),
+                              int(merged[total] or 0))]
+
+
+def _write_asf(tags, changes, merged):
+    keys = {"title": "Title", "artist": "Author",
+            "albumartist": "WM/AlbumArtist", "album": "WM/AlbumTitle",
+            "year": "WM/Year", "genre": "WM/Genre",
+            "composer": "WM/Composer", "comment": "Description"}
+    for field, key in keys.items():
+        if field in changes:
+            _asf_remove(tags, key)
+            if changes[field]:
+                tags[key] = [changes[field]]
+    track_changed, disc_changed = _pairs_changed(changes)
+    if track_changed:
+        # WMA has no standard place for the total number of tracks.
+        _asf_remove(tags, "WM/TrackNumber")
+        _asf_remove(tags, "WM/Track")
+        if merged["tracknumber"]:
+            tags["WM/TrackNumber"] = [merged["tracknumber"]]
+    if disc_changed:
+        _asf_remove(tags, "WM/PartOfSet")
+        text = _pair_text(merged["discnumber"], merged["disctotal"])
+        if text:
+            tags["WM/PartOfSet"] = [text]
+
+
+def _asf_remove(tags, key):
+    if key in tags:
+        del tags[key]
+
+
+def _write_ape(tags, changes, merged):
+    keys = {"title": "Title", "artist": "Artist",
+            "albumartist": "Album Artist", "album": "Album",
+            "year": "Year", "genre": "Genre", "composer": "Composer",
+            "comment": "Comment"}
+    for field, key in keys.items():
+        if field in changes:
+            _remove_field(tags, field)
+            if changes[field]:
+                tags[key] = changes[field]
+    track_changed, disc_changed = _pairs_changed(changes)
+    for changed, key, number, total in (
+            (track_changed, "Track", "tracknumber", "tracktotal"),
+            (disc_changed, "Disc", "discnumber", "disctotal")):
+        if changed:
+            _remove_field(tags, number)
+            _remove_field(tags, total)
+            text = _pair_text(merged[number], merged[total])
+            if text:
+                tags[key] = text
