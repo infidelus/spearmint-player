@@ -40,6 +40,10 @@ DEFAULTS = {
     "eq_bands": [0.0] * 10,
     "eq_preamp": 0.0,
     "eq_custom_presets": {},
+    "rename_file_patterns": [],
+    "rename_folder_patterns": [],
+    "rename_files": True,
+    "rename_folders": False,
 }
 
 

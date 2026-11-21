@@ -44,6 +44,14 @@ Working now:
   Tracks* numbers them 1, 2, 3… in order. Every change is listed for you
   to check before anything is written, and only the fields you change are
   touched (cover art and other tags are kept).
+- **Renaming from a pattern**, Puddletag-style: right-click tracks and
+  choose *Rename Files…* (or F2). For example `$num(%track%,2) - %title%`
+  for file names and `%albumartist%/%album%` for album folders. A live
+  preview shows every change; clashes, and anything that would move files
+  out of your music folder, are caught before anything happens. Cover
+  images and other files move with their album folder, and the library,
+  playlists and queue follow the files. Every rename is recorded in
+  `~/.local/share/spearmint/rename-log.txt`.
 - **Notifications** (optional, in *Edit → Preferences → Playback*): a
   pop-up with the title, artist and cover when a new track starts while
   Spearmint is in the background.
@@ -53,8 +61,6 @@ Working now:
 
 Planned:
 
-- Renaming files from a pattern (Puddletag-style, e.g.
-  `%artist%/%year% - %album%/%track% - %title%`)
 - MusicBrainz look-up by search or CD barcode
 - Fetching and embedding cover art (from the Cover Art Archive) and lyrics
 - Optionally offering to tag new albums that arrive without tags, and
@@ -111,6 +117,7 @@ You can add more folders in *Edit → Preferences*.
 | Ctrl+E | Equaliser |
 | Ctrl+F | Search the library |
 | Alt+Enter | Edit the tags of the selected tracks |
+| F2 | Rename the selected tracks' files from a pattern |
 | Ctrl+N | New playlist |
 | Ctrl+S | Save the queue as a playlist |
 | Delete | Remove the selected tracks from the queue or playlist |
@@ -125,9 +132,10 @@ You can add more folders in *Edit → Preferences*.
 | Library database | `~/.local/share/spearmint/library.db` |
 | Playlists | `~/.local/share/spearmint/playlists/` |
 | Saved queue | `~/.local/share/spearmint/queue.json` |
+| Record of renames | `~/.local/share/spearmint/rename-log.txt` |
 
-Spearmint only changes your music files when you edit tags, and always
-shows you the changes first. The library database can be deleted safely;
+Spearmint only changes your music files when you edit tags or rename
+files, and always shows you the changes first. The library database can be deleted safely;
 it is rebuilt on the next scan.
 
 ## Project layout
@@ -140,6 +148,8 @@ it is rebuilt on the next scan.
 | `spearmint/player.py` | Playback, using GStreamer |
 | `spearmint/equaliser.py` | Equaliser presets and window |
 | `spearmint/tageditor.py` | The tag editor and "review changes" window |
+| `spearmint/renamer.py` | Patterns, and renaming files and folders |
+| `spearmint/renamedialog.py` | The Rename Files window |
 | `spearmint/library.py` | The library database and folder scanner |
 | `spearmint/tags.py` | Reading and writing tags and cover art, using Mutagen |
 | `spearmint/playlists.py` | Loading and saving playlists |

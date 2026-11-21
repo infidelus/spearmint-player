@@ -218,6 +218,24 @@ class Library:
             store_track(self.db, path, stat, info)
         self.db.commit()
 
+    def rename_paths(self, moved):
+        """Update the database after files or folders have been renamed.
+        'moved' maps old paths (files or folders) to new ones."""
+        from spearmint.renamer import map_path
+        updates = []
+        for track_id, path in self.db.execute("SELECT id, path FROM tracks"):
+            new_path = map_path(path, moved)
+            if new_path != path:
+                updates.append((new_path, track_id))
+        # Two steps, so files that swapped names never clash on the way.
+        self.db.executemany(
+            "UPDATE tracks SET path = '~renaming~' || id WHERE id = ?",
+            [(track_id,) for _path, track_id in updates])
+        self.db.executemany("UPDATE tracks SET path = ? WHERE id = ?",
+                            updates)
+        self.db.commit()
+        return len(updates)
+
     def tracks_by_paths(self, paths):
         """Look tracks up by file path, keeping the order given. Files that
         are not in the library are read from disk; missing files are

@@ -93,3 +93,27 @@ def delete(name):
         os.remove(_file_for(name))
     except OSError:
         pass
+
+
+def rename_paths(moved):
+    """Update every playlist after files or folders have been renamed."""
+    from spearmint.renamer import map_path
+    for name in list_playlists():
+        playlist_file = _file_for(name)
+        try:
+            with open(playlist_file, encoding="utf-8") as handle:
+                lines = handle.read().splitlines()
+        except OSError:
+            continue
+        changed = False
+        for index, line in enumerate(lines):
+            if line and not line.startswith("#"):
+                new_line = map_path(line, moved)
+                if new_line != line:
+                    lines[index] = new_line
+                    changed = True
+        if changed:
+            temp_file = playlist_file + ".tmp"
+            with open(temp_file, "w", encoding="utf-8") as handle:
+                handle.write("\n".join(lines) + "\n")
+            os.replace(temp_file, playlist_file)

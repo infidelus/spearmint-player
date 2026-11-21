@@ -25,7 +25,9 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango  # noqa
 
-from spearmint import APP_NAME, equaliser, playlists, tags  # noqa: E402
+from spearmint import APP_NAME, equaliser, playlists, renamer  # noqa
+from spearmint import tags  # noqa: E402
+from spearmint.renamedialog import RenameDialog  # noqa: E402
 from spearmint.config import CACHE_DIR, QUEUE_FILE, read_json  # noqa: E402
 from spearmint.config import write_json_atomically  # noqa: E402
 from spearmint.dialogs import (PreferencesDialog, ask_text,  # noqa: E402
@@ -197,6 +199,8 @@ class MainWindow(Gtk.ApplicationWindow):
         edit_menu.append(Gtk.SeparatorMenuItem())
         self._menu_item(edit_menu, "Edit _Tags…", self.edit_selected_tags,
                         "<Alt>Return")
+        self._menu_item(edit_menu, "Re_name Files…",
+                        self.rename_selected_tracks, "F2")
         edit_menu.append(Gtk.SeparatorMenuItem())
         self._menu_item(edit_menu, "_Preferences", self.show_preferences)
 
@@ -807,6 +811,9 @@ class MainWindow(Gtk.ApplicationWindow):
         self._add_menu_item(
             menu, "Edit _Tags…",
             lambda: self.edit_tags(self.library_list.all_rows()))
+        self._add_menu_item(
+            menu, "Re_name Files…",
+            lambda: self.rename_tracks(self.library_list.all_rows()))
         menu.show_all()
         menu.popup_at_pointer(event)
         return True
@@ -1034,6 +1041,8 @@ class MainWindow(Gtk.ApplicationWindow):
         menu.append(Gtk.SeparatorMenuItem())
         self._add_menu_item(menu, "Edit _Tags…",
                             lambda: self.edit_tags(rows))
+        self._add_menu_item(menu, "Re_name Files…",
+                            lambda: self.rename_tracks(rows))
         self._add_menu_item(menu, "Open Containing _Folder",
                             lambda: self.open_folder(rows[0][COL_PATH]))
         if kind == "queue":
@@ -1045,15 +1054,80 @@ class MainWindow(Gtk.ApplicationWindow):
     # Editing tags
     # =====================================================================
 
-    def edit_selected_tags(self):
+    def _selected_rows_on_page(self):
         lists = {"library": self.library_list, "queue": self.queue_list,
                  "playlist": self.playlist_list}
         track_list = lists.get(self.stack.get_visible_child_name())
-        rows = track_list.selected_rows() if track_list else []
+        return track_list.selected_rows() if track_list else []
+
+    def edit_selected_tags(self):
+        rows = self._selected_rows_on_page()
         if rows:
             self.edit_tags(rows)
         else:
             self.show_message("Select the tracks you want to edit first.")
+
+    def rename_selected_tracks(self):
+        rows = self._selected_rows_on_page()
+        if rows:
+            self.rename_tracks(rows)
+        else:
+            self.show_message("Select the tracks you want to rename first.")
+
+    def rename_tracks(self, rows):
+        """Rename files and/or album folders from a pattern."""
+        paths = list(dict.fromkeys(row[COL_PATH] for row in rows))
+        files, unreadable = renamer.read_files(paths)
+        if unreadable:
+            self._show_error("Some files cannot be read",
+                             "\n".join(unreadable[:20]))
+        if not files:
+            return
+        roots = self.settings.get("music_folders") or []
+        dialog = RenameDialog(self, files, self.settings, roots)
+        plan = None
+        if dialog.run() == Gtk.ResponseType.OK:
+            dialog.remember_patterns()
+            plan = dialog.plan
+        dialog.destroy()
+        if not plan or not plan.has_changes or plan.problems:
+            return
+
+        moved, failures = renamer.carry_out(plan, keep_folders=roots)
+        self.library.rename_paths(moved)
+        playlists.rename_paths(moved)
+        self._after_files_moved(moved)
+        renamed = sum(1 for old, new in plan.rows
+                      if renamer.map_path(old, moved) != old)
+        if renamed:
+            self.show_message(f"Renamed {renamed:,} file"
+                              f"{'s' if renamed != 1 else ''}.")
+        if failures:
+            self._show_error("Some files could not be renamed",
+                             "\n".join(failures[:20]) + "\n\nA record of "
+                             "every rename is kept in " + renamer.RENAME_LOG)
+
+    def _after_files_moved(self, moved):
+        """Point the queue, player and lists at the files' new names."""
+        if not moved:
+            return
+        for row in self.queue_store:
+            new_path = renamer.map_path(row[COL_PATH], moved)
+            if new_path != row[COL_PATH]:
+                row[COL_PATH] = new_path
+        if self.current_track:
+            self.current_track["path"] = renamer.map_path(
+                self.current_track["path"], moved)
+            self.mpris.notify("Metadata")
+        if self.player.current_path:
+            # The file keeps playing (it is already open); this just makes
+            # sure Spearmint knows its new name.
+            self.player.current_path = renamer.map_path(
+                self.player.current_path, moved)
+        self._refresh_library()
+        if self._current_playlist:
+            self._open_playlist(self._current_playlist)
+        self._schedule_queue_save()
 
     def edit_tags(self, rows):
         """Open the tag editor for some tracks, review, then write."""
