@@ -1,0 +1,1715 @@
+"""Spearmint's main window.
+
+Layout:
+
+    menu bar
+    toolbar:  previous / play / next | now playing + seek bar | shuffle,
+              repeat, volume
+    sidebar (Library, Play Queue, playlists, cover)  |  the selected page
+    status bar
+
+The window also acts as the 'controller': it decides what plays next, and
+the MPRIS service (for the Cinnamon sound applet and media keys) calls its
+methods to control playback.
+"""
+
+import contextlib
+import itertools
+import os
+import random
+import time
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
+
+from spearmint import APP_NAME, playlists, tags  # noqa: E402
+from spearmint.config import CACHE_DIR, QUEUE_FILE, read_json  # noqa: E402
+from spearmint.config import write_json_atomically  # noqa: E402
+from spearmint.dialogs import (PreferencesDialog, ask_text,  # noqa: E402
+                               choose_folder, confirm)
+from spearmint.library import (UNKNOWN_ALBUM, Library,  # noqa: E402
+                               Scanner)
+from spearmint.mpris import MprisService  # noqa: E402
+from spearmint.player import Player  # noqa: E402
+from spearmint.widgets import (ALL_COLUMNS, COL_DURATION, COL_ICON, COL_PATH,  # noqa
+                               COL_PLAYED, COL_UID, ICON_PAUSED,
+                               ICON_PLAYING, CoverView, fill_store,
+                               TrackList, format_time, new_store,
+                               pixbuf_from_bytes, row_to_track,
+                               track_count_text, track_to_row)
+
+# Kinds of row in the sidebar.
+SIDEBAR_LIBRARY, SIDEBAR_QUEUE, SIDEBAR_HEADER, SIDEBAR_PLAYLIST = range(4)
+
+RESTART_THRESHOLD = 3      # 'Previous' restarts the track after 3 seconds
+MAX_FAILED_IN_A_ROW = 10   # stop skipping after this many unplayable files
+
+
+class MainWindow(Gtk.ApplicationWindow):
+
+    def __init__(self, application):
+        super().__init__(application=application, title=APP_NAME)
+        self.app = application
+        self.settings = application.settings
+        self.library = Library()
+        self.player = Player()
+
+        # Playback state
+        self.playback_state = "stopped"
+        self.current_track = None
+        self.current_uid = None         # which queue row is playing
+        self.current_cover_file = None
+        self.shuffle = bool(self.settings.get("shuffle"))
+        self.repeat_mode = self.settings.get("repeat") or "off"
+        self._uids = itertools.count(1)
+        self._pending_uid = None        # queue row lined up for gapless
+        self._next_hint = None          # where to carry on if the current
+                                        # row was removed from the queue
+        self._shuffle_history = []
+        self._resume_position = 0
+        self._failed_in_a_row = 0
+
+        # Interface state
+        self._artist = None
+        self._album = None
+        self._filling = False
+        self._bulk_queue_change = False
+        self._uid_refs = {}             # quick look-up of queue rows
+        self._marked = {}               # rows showing the play symbol
+        self._syncing = False
+        self._seek_target = None
+        self._seek_timeout = 0
+        self._dragging_seek = False
+        self._queue_save_timeout = 0
+        self._playlist_save_timeout = 0
+        self._message_timeout = 0
+        self._current_playlist = None
+        self._scanner = None
+        self._rescan_requested = False
+        self._scan_started_empty = False
+        self._last_scan_refresh = 0
+        self._last_position_save = time.monotonic()
+
+        self._remove_old_cover_files()
+        self._build_interface()
+        self._restore_window_state()
+
+        self.player.set_volume(self.settings.get("volume"))
+        if self.settings.get("muted"):
+            self.player.set_volume(0)
+        self.player.set_next_provider(self._provide_next_track)
+        self.player.connect("track-started", self._on_track_started)
+        self.player.connect("state-changed", self._on_state_changed)
+        self.player.connect("finished", self._on_playback_finished)
+        self.player.connect("error", self._on_playback_error)
+
+        self.mpris = MprisService(self)
+
+        self.connect("delete-event", self._on_delete)
+        self.connect("key-press-event", self._on_key_press)
+
+        self._load_queue()
+        self._refresh_sidebar_playlists()
+        self._refresh_library()
+        self._update_library_page()
+        self._update_status()
+        GLib.timeout_add(500, self._tick)
+
+        if self.settings.get("music_folders"):
+            GLib.idle_add(self.start_scan)
+
+    # =====================================================================
+    # Building the interface
+    # =====================================================================
+
+    def _build_interface(self):
+        self.accel_group = Gtk.AccelGroup()
+        self.add_accel_group(self.accel_group)
+
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.add(outer)
+        outer.pack_start(self._build_menubar(), False, False, 0)
+        outer.pack_start(self._build_toolbar(), False, False, 0)
+
+        self.main_paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+        outer.pack_start(self.main_paned, True, True, 0)
+        self.main_paned.pack1(self._build_sidebar(), False, False)
+
+        self.stack = Gtk.Stack()
+        self.stack.add_named(self._build_library_page(), "library")
+        self.stack.add_named(self._build_queue_page(), "queue")
+        self.stack.add_named(self._build_playlist_page(), "playlist")
+        self.main_paned.pack2(self.stack, True, False)
+
+        outer.pack_start(Gtk.Separator(), False, False, 0)
+        outer.pack_start(self._build_statusbar(), False, False, 0)
+        outer.show_all()
+
+    # ---- menu bar -------------------------------------------------------
+
+    def _menu_item(self, menu, label, callback, accel=None):
+        item = Gtk.MenuItem.new_with_mnemonic(label)
+        item.connect("activate", lambda *_: callback())
+        if accel:
+            key, mods = Gtk.accelerator_parse(accel)
+            item.add_accelerator("activate", self.accel_group, key, mods,
+                                 Gtk.AccelFlags.VISIBLE)
+        menu.append(item)
+        return item
+
+    def _build_menubar(self):
+        bar = Gtk.MenuBar()
+
+        def top(label):
+            item = Gtk.MenuItem.new_with_mnemonic(label)
+            menu = Gtk.Menu()
+            menu.set_accel_group(self.accel_group)
+            item.set_submenu(menu)
+            bar.append(item)
+            return menu
+
+        file_menu = top("_File")
+        self._menu_item(file_menu, "_New Playlist…", self.new_playlist,
+                        "<Control>n")
+        self._menu_item(file_menu, "_Save Queue as Playlist…",
+                        self.save_queue_as_playlist, "<Control>s")
+        file_menu.append(Gtk.SeparatorMenuItem())
+        self._menu_item(file_menu, "_Rescan Library", self.start_scan, "F5")
+        file_menu.append(Gtk.SeparatorMenuItem())
+        self._menu_item(file_menu, "_Quit", self.quit_application,
+                        "<Control>q")
+
+        edit_menu = top("_Edit")
+        self._menu_item(edit_menu, "_Find in Library", self.focus_search,
+                        "<Control>f")
+        edit_menu.append(Gtk.SeparatorMenuItem())
+        self._menu_item(edit_menu, "_Preferences", self.show_preferences)
+
+        play_menu = top("_Playback")
+        play_item = self._menu_item(play_menu, "_Play / Pause",
+                                    self.play_pause)
+        # Space is handled in _on_key_press so that it still types a space
+        # in the search box; this just shows the shortcut in the menu.
+        play_item.get_child().set_accel(Gdk.KEY_space, Gdk.ModifierType(0))
+        self._menu_item(play_menu, "P_revious", self.previous_track,
+                        "<Alt>Left")
+        self._menu_item(play_menu, "_Next", self.next_track, "<Alt>Right")
+        self._menu_item(play_menu, "_Stop", self.stop)
+        play_menu.append(Gtk.SeparatorMenuItem())
+
+        self.shuffle_menu_item = Gtk.CheckMenuItem.new_with_mnemonic(
+            "S_huffle")
+        self.shuffle_menu_item.set_active(self.shuffle)
+        self.shuffle_menu_item.connect(
+            "toggled", lambda item: self._syncing or
+            self.set_shuffle(item.get_active()))
+        key, mods = Gtk.accelerator_parse("<Control>u")
+        self.shuffle_menu_item.add_accelerator(
+            "activate", self.accel_group, key, mods, Gtk.AccelFlags.VISIBLE)
+        play_menu.append(self.shuffle_menu_item)
+
+        repeat_item = Gtk.MenuItem.new_with_mnemonic("Re_peat")
+        repeat_menu = Gtk.Menu()
+        repeat_item.set_submenu(repeat_menu)
+        self.repeat_menu_items = {}
+        group = None
+        for mode, label in (("off", "_Off"), ("all", "_All Tracks"),
+                            ("one", "_Current Track")):
+            item = Gtk.RadioMenuItem.new_with_mnemonic_from_widget(
+                group, label)
+            group = item
+            item.set_active(mode == self.repeat_mode)
+            item.connect("toggled", self._on_repeat_menu_toggled, mode)
+            repeat_menu.append(item)
+            self.repeat_menu_items[mode] = item
+        play_menu.append(repeat_item)
+        play_menu.append(Gtk.SeparatorMenuItem())
+        self._menu_item(play_menu, "_Clear Queue", self.clear_queue)
+
+        help_menu = top("_Help")
+        self._menu_item(help_menu, "_About", self.show_about)
+        return bar
+
+    # ---- toolbar --------------------------------------------------------
+
+    def _build_toolbar(self):
+        toolbar = Gtk.Toolbar()
+        toolbar.get_style_context().add_class("primary-toolbar")
+        toolbar.set_icon_size(Gtk.IconSize.LARGE_TOOLBAR)
+
+        def tool_button(icon, tooltip, callback):
+            button = Gtk.ToolButton(icon_name=icon)
+            button.set_tooltip_text(tooltip)
+            button.connect("clicked", lambda *_: callback())
+            toolbar.insert(button, -1)
+            return button
+
+        tool_button("media-skip-backward-symbolic", "Previous",
+                    self.previous_track)
+        self.play_button = tool_button("media-playback-start-symbolic",
+                                       "Play", self.play_pause)
+        tool_button("media-skip-forward-symbolic", "Next", self.next_track)
+        toolbar.insert(Gtk.SeparatorToolItem(draw=False), -1)
+
+        # Now playing, with the seek bar underneath
+        middle = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        middle.set_valign(Gtk.Align.CENTER)
+        self.now_playing_label = Gtk.Label(xalign=0)
+        self.now_playing_label.set_ellipsize(Pango.EllipsizeMode.END)
+        self.now_playing_label.set_margin_start(4)
+        middle.pack_start(self.now_playing_label, False, False, 0)
+
+        seek_row = Gtk.Box(spacing=6)
+        self.position_label = Gtk.Label(label="0:00")
+        self.position_label.set_width_chars(7)
+        self.position_label.set_xalign(1)
+        self.duration_label = Gtk.Label(label="0:00")
+        self.duration_label.set_width_chars(7)
+        self.duration_label.set_xalign(0)
+        self.seek_scale = Gtk.Scale.new_with_range(
+            Gtk.Orientation.HORIZONTAL, 0, 1, 1)
+        self.seek_scale.set_draw_value(False)
+        self.seek_scale.set_sensitive(False)
+        self.seek_scale.connect("change-value", self._on_seek_changed)
+        self.seek_scale.connect("button-press-event", self._on_seek_press)
+        self.seek_scale.connect("button-release-event",
+                                self._on_seek_release)
+        seek_row.pack_start(self.position_label, False, False, 0)
+        seek_row.pack_start(self.seek_scale, True, True, 0)
+        seek_row.pack_start(self.duration_label, False, False, 0)
+        middle.pack_start(seek_row, False, False, 0)
+
+        middle_item = Gtk.ToolItem()
+        middle_item.set_expand(True)
+        middle_item.add(middle)
+        toolbar.insert(middle_item, -1)
+        toolbar.insert(Gtk.SeparatorToolItem(draw=False), -1)
+
+        self.shuffle_button = Gtk.ToggleToolButton(
+            icon_name="media-playlist-shuffle-symbolic")
+        self.shuffle_button.set_tooltip_text("Shuffle")
+        self.shuffle_button.set_active(self.shuffle)
+        self.shuffle_button.connect(
+            "toggled", lambda button: self._syncing or
+            self.set_shuffle(button.get_active()))
+        toolbar.insert(self.shuffle_button, -1)
+
+        self.repeat_button = Gtk.ToggleToolButton()
+        self.repeat_button.connect("toggled", self._on_repeat_button)
+        toolbar.insert(self.repeat_button, -1)
+        self._show_repeat_mode()
+
+        # Volume: a mute button and a slider
+        volume_box = Gtk.Box(spacing=2)
+        volume_box.set_valign(Gtk.Align.CENTER)
+        self.mute_button = Gtk.Button()
+        self.mute_button.set_relief(Gtk.ReliefStyle.NONE)
+        self.mute_button.set_tooltip_text("Mute")
+        self.mute_button.connect("clicked", lambda *_: self.toggle_mute())
+        self.volume_scale = Gtk.Scale.new_with_range(
+            Gtk.Orientation.HORIZONTAL, 0, 1, 0.02)
+        self.volume_scale.set_draw_value(False)
+        self.volume_scale.set_size_request(120, -1)
+        self.volume_scale.set_value(self.settings.get("volume"))
+        self.volume_scale.connect("value-changed", self._on_volume_scale)
+        volume_box.pack_start(self.mute_button, False, False, 0)
+        volume_box.pack_start(self.volume_scale, False, False, 0)
+        volume_item = Gtk.ToolItem()
+        volume_item.set_margin_start(6)
+        volume_item.add(volume_box)
+        toolbar.insert(volume_item, -1)
+        self._show_volume_icon()
+        self._show_now_playing()
+        return toolbar
+
+    # ---- sidebar --------------------------------------------------------
+
+    def _build_sidebar(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+
+        # icon, label, kind, playlist name
+        self.sidebar_store = Gtk.TreeStore(str, str, int, str)
+        self.sidebar_store.append(
+            None, ["folder-music-symbolic", "Library", SIDEBAR_LIBRARY, ""])
+        self.sidebar_store.append(
+            None, ["view-list-symbolic", "Play Queue", SIDEBAR_QUEUE, ""])
+        self.playlists_header = self.sidebar_store.append(
+            None, ["", "Playlists", SIDEBAR_HEADER, ""])
+
+        self.sidebar = Gtk.TreeView(model=self.sidebar_store)
+        self.sidebar.set_headers_visible(False)
+        self.sidebar.set_enable_search(False)
+        self.sidebar.set_show_expanders(False)
+        self.sidebar.set_level_indentation(0)
+        self.sidebar.get_style_context().add_class("sidebar")
+        column = Gtk.TreeViewColumn()
+        icon = Gtk.CellRendererPixbuf()
+        icon.set_padding(4, 4)
+        text = Gtk.CellRendererText()
+        text.set_property("ellipsize", Pango.EllipsizeMode.END)
+        column.pack_start(icon, False)
+        column.pack_start(text, True)
+        column.add_attribute(icon, "icon-name", 0)
+        column.set_cell_data_func(text, self._sidebar_text)
+        self.sidebar.append_column(column)
+
+        selection = self.sidebar.get_selection()
+        selection.set_select_function(
+            lambda _sel, model, path, _current:
+            model[path][2] != SIDEBAR_HEADER)
+        selection.connect("changed", self._on_sidebar_changed)
+        self.sidebar.connect("button-press-event", self._on_sidebar_press)
+        self.sidebar.connect("row-activated", self._on_sidebar_activated)
+
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroller.add(self.sidebar)
+        scroller.get_style_context().add_class("sidebar")
+        box.pack_start(scroller, True, True, 0)
+
+        # A small bar for adding playlists
+        bar = Gtk.Box(spacing=0)
+        bar.get_style_context().add_class("inline-toolbar")
+        add_button = Gtk.Button.new_from_icon_name(
+            "list-add-symbolic", Gtk.IconSize.SMALL_TOOLBAR)
+        add_button.set_relief(Gtk.ReliefStyle.NONE)
+        add_button.set_tooltip_text("New playlist")
+        add_button.connect("clicked", lambda *_: self.new_playlist())
+        bar.pack_start(add_button, False, False, 0)
+        box.pack_start(bar, False, False, 0)
+
+        box.pack_start(Gtk.Separator(), False, False, 0)
+        self.cover_view = CoverView()
+        box.pack_start(self.cover_view, False, False, 0)
+        return box
+
+    def _sidebar_text(self, column, cell, model, it, _data):
+        label, kind = model[it][1], model[it][2]
+        if kind == SIDEBAR_HEADER:
+            cell.set_property("markup",
+                              f"<small><b>{GLib.markup_escape_text(label)}"
+                              f"</b></small>")
+            cell.set_property("sensitive", False)
+        elif kind == SIDEBAR_QUEUE and len(self.queue_store):
+            cell.set_property(
+                "text", f"{label} ({len(self.queue_store):,})")
+            cell.set_property("sensitive", True)
+        else:
+            cell.set_property("text", label)
+            cell.set_property("sensitive", True)
+
+    # ---- library page ---------------------------------------------------
+
+    def _build_library_page(self):
+        self.library_stack = Gtk.Stack()
+
+        # Welcome page, shown until a music folder has been chosen
+        welcome = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        welcome.set_valign(Gtk.Align.CENTER)
+        welcome.set_halign(Gtk.Align.CENTER)
+        image = Gtk.Image.new_from_icon_name("folder-music-symbolic",
+                                             Gtk.IconSize.DIALOG)
+        image.set_pixel_size(96)
+        image.get_style_context().add_class("dim-label")
+        title = Gtk.Label()
+        title.set_markup("<span size='x-large'><b>Welcome to Spearmint"
+                         "</b></span>")
+        text = Gtk.Label(label="Choose the folder where you keep your music "
+                               "and Spearmint will build your library.")
+        text.get_style_context().add_class("dim-label")
+        button = Gtk.Button.new_with_mnemonic("_Choose Music Folder…")
+        button.get_style_context().add_class("suggested-action")
+        button.set_halign(Gtk.Align.CENTER)
+        button.connect("clicked", lambda *_: self.choose_first_folder())
+        for widget in (image, title, text, button):
+            welcome.pack_start(widget, False, False, 0)
+        self.library_stack.add_named(welcome, "welcome")
+
+        # The library itself
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        search_bar = Gtk.Box(spacing=6)
+        search_bar.set_border_width(6)
+        self.search_entry = Gtk.SearchEntry()
+        self.search_entry.set_placeholder_text(
+            "Search titles, artists and albums")
+        self.search_entry.set_width_chars(36)
+        self.search_entry.connect("search-changed", self._on_search_changed)
+        search_bar.pack_start(self.search_entry, False, False, 0)
+        page.pack_start(search_bar, False, False, 0)
+        page.pack_start(Gtk.Separator(), False, False, 0)
+
+        self.browser_paned = Gtk.Paned(orientation=Gtk.Orientation.VERTICAL)
+        page.pack_start(self.browser_paned, True, True, 0)
+
+        self.browser_hpaned = Gtk.Paned(
+            orientation=Gtk.Orientation.HORIZONTAL)
+        # Artist list: label, track count, key
+        self.artist_store = Gtk.ListStore(str, str, object)
+        self.artist_view, artist_scroller = self._browser_list(
+            self.artist_store, (("Artist", 0, True), ("Tracks", 1, False)))
+        self.artist_view.get_selection().connect(
+            "changed", self._on_artist_selected)
+        self.artist_view.connect("row-activated",
+                                 lambda *_: self._play_browser_selection())
+        self.artist_view.connect("button-press-event",
+                                 self._on_browser_press)
+        # Album list: album, artist, year, key
+        self.album_store = Gtk.ListStore(str, str, str, object)
+        self.album_view, album_scroller = self._browser_list(
+            self.album_store,
+            (("Album", 0, True), ("Artist", 1, True), ("Year", 2, False)))
+        self.album_artist_column = self.album_view.get_column(1)
+        self.album_view.get_selection().connect(
+            "changed", self._on_album_selected)
+        self.album_view.connect("row-activated",
+                                lambda *_: self._play_browser_selection())
+        self.album_view.connect("button-press-event",
+                                self._on_browser_press)
+        self.browser_hpaned.pack1(artist_scroller, True, False)
+        self.browser_hpaned.pack2(album_scroller, True, False)
+        self.browser_paned.pack1(self.browser_hpaned, False, False)
+
+        self.library_list = TrackList(self.settings, "library")
+        self.library_list.connect("track-activated",
+                                  self._on_library_activated)
+        self.library_list.connect("menu-requested", self._on_track_menu,
+                                  "library")
+        self.browser_paned.pack2(self.library_list, True, False)
+        self.library_stack.add_named(page, "library")
+        return self.library_stack
+
+    def _browser_list(self, store, columns):
+        view = Gtk.TreeView(model=store)
+        view.set_enable_search(False)
+        for heading, index, expand in columns:
+            renderer = Gtk.CellRendererText()
+            renderer.set_property("ellipsize", Pango.EllipsizeMode.END)
+            if not expand:
+                renderer.set_property("xalign", 1.0)
+            column = Gtk.TreeViewColumn(heading, renderer, text=index)
+            column.set_expand(expand)
+            column.set_resizable(True)
+            view.append_column(column)
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_policy(Gtk.PolicyType.AUTOMATIC,
+                            Gtk.PolicyType.AUTOMATIC)
+        scroller.add(view)
+        return view, scroller
+
+    # ---- queue and playlist pages ----------------------------------------
+
+    def _page_header(self, title_label, buttons):
+        header = Gtk.Box(spacing=6)
+        header.set_border_width(6)
+        title_label.set_xalign(0)
+        title_label.set_margin_start(6)
+        header.pack_start(title_label, True, True, 0)
+        for label, tooltip, callback in buttons:
+            button = Gtk.Button.new_with_mnemonic(label)
+            button.set_tooltip_text(tooltip)
+            button.connect("clicked", lambda _b, cb=callback: cb())
+            header.pack_start(button, False, False, 0)
+        return header
+
+    def _build_queue_page(self):
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        title = Gtk.Label()
+        title.set_markup("<b>Play Queue</b>")
+        page.pack_start(self._page_header(title, (
+            ("_Save as Playlist…", "Save the queue as a new playlist",
+             self.save_queue_as_playlist),
+            ("_Clear", "Remove everything from the queue", self.clear_queue),
+        )), False, False, 0)
+        page.pack_start(Gtk.Separator(), False, False, 0)
+
+        self.queue_store = new_store()
+        for signal in ("row-inserted", "row-deleted", "rows-reordered"):
+            self.queue_store.connect(signal, self._on_queue_changed)
+        self.queue_list = TrackList(self.settings, "queue")
+        self.queue_list.set_store(self.queue_store)
+        self.queue_list.connect("track-activated", self._on_queue_activated)
+        self.queue_list.connect("menu-requested", self._on_track_menu,
+                                "queue")
+        self.queue_list.connect("delete-pressed",
+                                lambda *_: self.remove_from_queue())
+        page.pack_start(self.queue_list, True, True, 0)
+        return page
+
+    def _build_playlist_page(self):
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.playlist_title = Gtk.Label()
+        page.pack_start(self._page_header(self.playlist_title, (
+            ("_Play", "Play this playlist", self.play_current_playlist),
+        )), False, False, 0)
+        page.pack_start(Gtk.Separator(), False, False, 0)
+        self.playlist_store = new_store()
+        self.playlist_list = TrackList(self.settings, "playlist")
+        self.playlist_list.set_store(self.playlist_store)
+        self.playlist_list.connect("track-activated",
+                                   self._on_playlist_activated)
+        self.playlist_list.connect("menu-requested", self._on_track_menu,
+                                   "playlist")
+        self.playlist_list.connect("delete-pressed",
+                                   lambda *_: self.remove_from_playlist())
+        page.pack_start(self.playlist_list, True, True, 0)
+        return page
+
+    # ---- status bar -----------------------------------------------------
+
+    def _build_statusbar(self):
+        bar = Gtk.Box(spacing=6)
+        bar.set_border_width(4)
+        self.status_label = Gtk.Label(xalign=0)
+        self.status_label.set_margin_start(6)
+        self.status_label.set_ellipsize(Pango.EllipsizeMode.END)
+        self.scan_spinner = Gtk.Spinner()
+        self.scan_label = Gtk.Label(xalign=1)
+        self.scan_label.set_margin_end(6)
+        bar.pack_start(self.status_label, True, True, 0)
+        bar.pack_start(self.scan_spinner, False, False, 0)
+        bar.pack_start(self.scan_label, False, False, 0)
+        return bar
+
+    # =====================================================================
+    # Window state
+    # =====================================================================
+
+    def _restore_window_state(self):
+        s = self.settings
+        self.set_default_size(s.get("window_width"), s.get("window_height"))
+        if s.get("window_maximised"):
+            self.maximize()
+        self.main_paned.set_position(s.get("sidebar_width"))
+        self.browser_paned.set_position(s.get("browser_height"))
+        self.browser_hpaned.set_position(s.get("artist_list_width"))
+        self.stack.set_visible_child_name("library")
+        self.sidebar.get_selection().select_path(Gtk.TreePath.new_first())
+
+    def _save_window_state(self):
+        s = self.settings
+        maximised = self.is_maximized()
+        s.set("window_maximised", maximised)
+        if not maximised:
+            width, height = self.get_size()
+            s.set("window_width", width)
+            s.set("window_height", height)
+        s.set("sidebar_width", self.main_paned.get_position())
+        s.set("browser_height", self.browser_paned.get_position())
+        s.set("artist_list_width", self.browser_hpaned.get_position())
+        widths = s.get("column_widths") or {}
+        widths.update(self.library_list.column_widths())
+        s.set("column_widths", widths)
+        s.set("volume", self.volume_scale.get_value())
+        s.set("shuffle", self.shuffle)
+        s.set("repeat", self.repeat_mode)
+        s.save()
+
+    def _on_delete(self, *_args):
+        self._save_window_state()
+        self._save_queue()
+        if self._scanner:
+            self._scanner.cancel()
+        self.player.stop()
+        self.mpris.close()
+        self._write_cover_for_desktop(None)    # tidy up the cache
+        return False
+
+    def quit_application(self):
+        self._on_delete()
+        self.destroy()
+
+    def present_window(self):
+        self.present()
+
+    def _on_key_press(self, _window, event):
+        # Space plays or pauses, unless you are typing in a text box.
+        if event.keyval == Gdk.KEY_space and not (
+                event.state & Gtk.accelerator_get_default_mod_mask()):
+            if not isinstance(self.get_focus(), Gtk.Entry):
+                self.play_pause()
+                return True
+        return False
+
+    # =====================================================================
+    # Library browsing
+    # =====================================================================
+
+    def _update_library_page(self):
+        has_folders = bool(self.settings.get("music_folders"))
+        self.library_stack.set_visible_child_name(
+            "library" if has_folders else "welcome")
+
+    def _refresh_library(self):
+        """Reload the artist, album and track lists, keeping selections."""
+        search = self.search_entry.get_text().strip()
+        self._filling = True
+        try:
+            artists = self.library.artists(search)
+            self.artist_store.clear()
+            total = sum(count for _name, count in artists)
+            self.artist_store.append([f"All Artists ({len(artists):,})",
+                                      f"{total:,}", None])
+            for name, count in artists:
+                self.artist_store.append([name, f"{count:,}", name])
+            if self._artist not in {name for name, _count in artists}:
+                self._artist = None
+            self._select_key(self.artist_view, self.artist_store,
+                             self._artist, 2)
+        finally:
+            self._filling = False
+        self._refresh_albums()
+
+    def _refresh_albums(self):
+        search = self.search_entry.get_text().strip()
+        self._filling = True
+        try:
+            albums = self.library.albums(self._artist, search)
+            self.album_store.clear()
+            self.album_store.append(
+                [f"All Albums ({len(albums):,})", "", "", None])
+            keys = set()
+            for album_artist, album, year, _count in albums:
+                key = (album_artist, album)
+                keys.add(key)
+                self.album_store.append(
+                    [album or UNKNOWN_ALBUM, album_artist, year, key])
+            if self._album not in keys:
+                self._album = None
+            self._select_key(self.album_view, self.album_store,
+                             self._album, 3)
+            self.album_artist_column.set_visible(self._artist is None)
+        finally:
+            self._filling = False
+        self._refresh_tracks()
+
+    def _refresh_tracks(self):
+        search = self.search_entry.get_text().strip()
+        tracks = self.library.tracks(self._artist, self._album, search)
+        store = new_store()
+        fill_store(store, (track_to_row(track) for track in tracks))
+        self.library_list.set_store(store)
+        self._mark_playing_rows()
+        self._update_status()
+
+    @staticmethod
+    def _select_key(view, store, key, column):
+        for row in store:
+            if row[column] == key:
+                view.get_selection().select_iter(row.iter)
+                view.scroll_to_cell(row.path, None, False, 0, 0)
+                return
+
+    def _on_search_changed(self, _entry):
+        self._refresh_library()
+
+    def focus_search(self):
+        self._show_sidebar_kind(SIDEBAR_LIBRARY)
+        self.search_entry.grab_focus()
+
+    def _on_artist_selected(self, selection):
+        if self._filling:
+            return
+        model, it = selection.get_selected()
+        self._artist = model[it][2] if it else None
+        self._album = None
+        self._refresh_albums()
+
+    def _on_album_selected(self, selection):
+        if self._filling:
+            return
+        model, it = selection.get_selected()
+        self._album = model[it][3] if it else None
+        self._refresh_tracks()
+
+    def _on_library_activated(self, _list, index):
+        """Double-clicking a track plays the tracks shown, from that one."""
+        self.play_rows(self.library_list.all_rows(), index)
+
+    def _play_browser_selection(self):
+        rows = self.library_list.all_rows()
+        if rows:
+            self.play_rows(rows, 0)
+
+    def _on_browser_press(self, view, event):
+        if event.type != Gdk.EventType.BUTTON_PRESS or event.button != 3:
+            return False
+        hit = view.get_path_at_pos(int(event.x), int(event.y))
+        if not hit:
+            return True
+        view.get_selection().select_path(hit[0])
+        menu = Gtk.Menu()
+        self._add_menu_item(menu, "_Play", self._play_browser_selection)
+        self._add_menu_item(
+            menu, "Add to _Queue",
+            lambda: self.add_to_queue(self.library_list.all_rows()))
+        self._add_playlist_submenu(menu, self.library_list.all_rows)
+        menu.show_all()
+        menu.popup_at_pointer(event)
+        return True
+
+    # =====================================================================
+    # Sidebar and playlists
+    # =====================================================================
+
+    def _refresh_sidebar_playlists(self, select=None):
+        store = self.sidebar_store
+        while store.iter_has_child(self.playlists_header):
+            store.remove(store.iter_children(self.playlists_header))
+        for name in playlists.list_playlists():
+            it = store.append(self.playlists_header,
+                              ["audio-x-generic-symbolic", name,
+                               SIDEBAR_PLAYLIST, name])
+            if name == select:
+                self.sidebar.expand_all()
+                self.sidebar.get_selection().select_iter(it)
+        self.sidebar.expand_all()
+
+    def _show_sidebar_kind(self, kind):
+        for row in self.sidebar_store:
+            if row[2] == kind:
+                self.sidebar.get_selection().select_iter(row.iter)
+                return
+
+    def _on_sidebar_changed(self, selection):
+        model, it = selection.get_selected()
+        if it is None:
+            return
+        kind, name = model[it][2], model[it][3]
+        if kind == SIDEBAR_LIBRARY:
+            self.stack.set_visible_child_name("library")
+        elif kind == SIDEBAR_QUEUE:
+            self.stack.set_visible_child_name("queue")
+        elif kind == SIDEBAR_PLAYLIST:
+            self._open_playlist(name)
+            self.stack.set_visible_child_name("playlist")
+        self._update_status()
+
+    def _on_sidebar_activated(self, view, path, _column):
+        row = self.sidebar_store[path]
+        if row[2] == SIDEBAR_PLAYLIST:
+            self.play_current_playlist()
+
+    def _on_sidebar_press(self, view, event):
+        if event.type != Gdk.EventType.BUTTON_PRESS or event.button != 3:
+            return False
+        hit = view.get_path_at_pos(int(event.x), int(event.y))
+        if not hit:
+            return False
+        row = self.sidebar_store[hit[0]]
+        if row[2] != SIDEBAR_PLAYLIST:
+            return False
+        view.get_selection().select_path(hit[0])
+        name = row[3]
+        menu = Gtk.Menu()
+        self._add_menu_item(menu, "_Play", self.play_current_playlist)
+        self._add_menu_item(menu, "_Rename…",
+                            lambda: self.rename_playlist(name))
+        self._add_menu_item(menu, "_Delete",
+                            lambda: self.delete_playlist(name))
+        menu.show_all()
+        menu.popup_at_pointer(event)
+        return True
+
+    def _open_playlist(self, name):
+        self._flush_playlist_save()
+        self._current_playlist = name
+        self.playlist_title.set_markup(
+            f"<b>{GLib.markup_escape_text(name)}</b>")
+        tracks = self.library.tracks_by_paths(playlists.load(name))
+        store = new_store()
+        fill_store(store, (track_to_row(track) for track in tracks))
+        for signal in ("row-inserted", "row-deleted", "rows-reordered"):
+            store.connect(signal, self._on_playlist_changed)
+        self.playlist_store = store
+        self.playlist_list.set_store(store)
+        self._mark_playing_rows()
+
+    def _on_playlist_changed(self, *_args):
+        if self._playlist_save_timeout:
+            GLib.source_remove(self._playlist_save_timeout)
+        self._playlist_save_timeout = GLib.timeout_add(
+            700, self._flush_playlist_save)
+        self._update_status()
+
+    def _flush_playlist_save(self):
+        if self._playlist_save_timeout:
+            GLib.source_remove(self._playlist_save_timeout)
+            self._playlist_save_timeout = 0
+            if self._current_playlist:
+                playlists.save(self._current_playlist,
+                               [row_to_track(r) for r in self.playlist_store])
+        return False
+
+    def new_playlist(self, rows=None):
+        """Create a playlist, optionally starting with some tracks."""
+        name = ask_text(self, "New Playlist", "Name of the new playlist:",
+                        playlists.unique_name(), "C_reate")
+        if not name:
+            return None
+        if playlists.exists(name):
+            self.show_message(f"There is already a playlist called “{name}”.")
+            return None
+        name = playlists.save(name, [row_to_track(r) for r in rows or []])
+        self._refresh_sidebar_playlists(select=None if rows else name)
+        return name
+
+    def save_queue_as_playlist(self):
+        rows = [list(r) for r in self.queue_store]
+        if not rows:
+            self.show_message("The queue is empty.")
+            return
+        name = self.new_playlist(rows)
+        if name:
+            self.show_message(f"Saved the queue as “{name}”.")
+
+    def add_to_playlist(self, name, rows):
+        if not rows:
+            return
+        existing = self.library.tracks_by_paths(playlists.load(name))
+        playlists.save(name, existing + [row_to_track(r) for r in rows])
+        if name == self._current_playlist:
+            self._open_playlist(name)
+        count = len(rows)
+        self.show_message(
+            f"Added {count:,} track{'s' if count != 1 else ''} to “{name}”.")
+
+    def rename_playlist(self, name):
+        new_name = ask_text(self, "Rename Playlist", "New name:", name,
+                            "_Rename")
+        if not new_name or new_name == name:
+            return
+        if playlists.exists(new_name):
+            self.show_message(
+                f"There is already a playlist called “{new_name}”.")
+            return
+        self._flush_playlist_save()
+        new_name = playlists.rename(name, new_name)
+        if self._current_playlist == name:
+            self._current_playlist = new_name
+        self._refresh_sidebar_playlists(select=new_name)
+
+    def delete_playlist(self, name):
+        if not confirm(self, f"Delete the playlist “{name}”?",
+                       "The music itself will not be touched.", "_Delete"):
+            return
+        if self._current_playlist == name:
+            if self._playlist_save_timeout:
+                GLib.source_remove(self._playlist_save_timeout)
+                self._playlist_save_timeout = 0
+            self._current_playlist = None
+        playlists.delete(name)
+        self._refresh_sidebar_playlists()
+        self._show_sidebar_kind(SIDEBAR_LIBRARY)
+
+    def play_current_playlist(self):
+        rows = self.playlist_list.all_rows()
+        if rows:
+            self.play_rows(rows, 0)
+
+    def _on_playlist_activated(self, _list, index):
+        self.play_rows(self.playlist_list.all_rows(), index)
+
+    def remove_from_playlist(self):
+        self.playlist_list.remove_selected()
+
+    # =====================================================================
+    # Context menus for tracks
+    # =====================================================================
+
+    @staticmethod
+    def _add_menu_item(menu, label, callback):
+        item = Gtk.MenuItem.new_with_mnemonic(label)
+        item.connect("activate", lambda *_: callback())
+        menu.append(item)
+        return item
+
+    def _add_playlist_submenu(self, menu, get_rows, exclude=None):
+        item = Gtk.MenuItem.new_with_mnemonic("Add to P_laylist")
+        submenu = Gtk.Menu()
+        self._add_menu_item(submenu, "_New Playlist…",
+                            lambda: self.new_playlist(get_rows()))
+        names = [n for n in playlists.list_playlists() if n != exclude]
+        if names:
+            submenu.append(Gtk.SeparatorMenuItem())
+        for name in names:
+            entry = Gtk.MenuItem(label=name)
+            entry.connect("activate",
+                          lambda _i, n=name: self.add_to_playlist(
+                              n, get_rows()))
+            submenu.append(entry)
+        item.set_submenu(submenu)
+        menu.append(item)
+
+    def _on_track_menu(self, track_list, event, kind):
+        rows = track_list.selected_rows()
+        if not rows:
+            return
+        menu = Gtk.Menu()
+        if kind == "queue":
+            index = track_list.selected_paths()[0].get_indices()[0]
+            self._add_menu_item(
+                menu, "_Play",
+                lambda: self.play_queue_row(self.queue_store[index].iter))
+            self._add_menu_item(menu, "Play _Next",
+                                lambda: self.move_to_play_next())
+            self._add_menu_item(menu, "_Remove from Queue",
+                                self.remove_from_queue)
+        else:
+            self._add_menu_item(menu, "_Play",
+                                lambda: self.play_rows(rows, 0))
+            self._add_menu_item(menu, "Play _Next",
+                                lambda: self.add_to_queue(rows, play_next=True))
+            self._add_menu_item(menu, "Add to _Queue",
+                                lambda: self.add_to_queue(rows))
+            if kind == "playlist":
+                self._add_menu_item(menu, "_Remove from Playlist",
+                                    self.remove_from_playlist)
+        self._add_playlist_submenu(
+            menu, lambda: rows,
+            exclude=self._current_playlist if kind == "playlist" else None)
+        menu.append(Gtk.SeparatorMenuItem())
+        self._add_menu_item(menu, "Open Containing _Folder",
+                            lambda: self.open_folder(rows[0][COL_PATH]))
+        if kind == "queue":
+            self._add_menu_item(menu, "_Clear Queue", self.clear_queue)
+        menu.show_all()
+        menu.popup_at_pointer(event)
+
+    def open_folder(self, path):
+        uri = Gio.File.new_for_path(os.path.dirname(path)).get_uri()
+        try:
+            Gio.AppInfo.launch_default_for_uri(uri, None)
+        except GLib.Error as error:
+            self.show_message(f"Could not open the folder: {error.message}")
+
+    # =====================================================================
+    # The play queue
+    # =====================================================================
+
+    def _new_queue_row(self, row):
+        row = list(row)
+        row[COL_ICON] = ""
+        row[COL_PLAYED] = False
+        row[COL_UID] = next(self._uids)
+        return row
+
+    def _find_uid(self, uid):
+        """Find a queue row by its unique number. Recently used rows are
+        remembered, so this does not have to search a long queue often."""
+        if uid is None:
+            return None
+        store = self.queue_store
+        ref = self._uid_refs.get(uid)
+        if ref is not None and ref.valid():
+            it = store.get_iter(ref.get_path())
+            if store[it][COL_UID] == uid:
+                return it
+        for row in store:
+            if row[COL_UID] == uid:
+                if len(self._uid_refs) > 50:
+                    self._uid_refs.clear()
+                self._uid_refs[uid] = Gtk.TreeRowReference.new(
+                    store, row.path)
+                return row.iter
+        return None
+
+    def _current_index(self):
+        it = self._find_uid(self.current_uid)
+        return self.queue_store.get_path(it).get_indices()[0] if it else None
+
+    @contextlib.contextmanager
+    def _queue_batch(self):
+        """Make several changes to the queue, running the 'queue changed'
+        handler once at the end rather than once per row."""
+        self._bulk_queue_change = True
+        try:
+            yield
+        finally:
+            self._bulk_queue_change = False
+            self._on_queue_changed()
+
+    def _schedule_queue_save(self):
+        if self._queue_save_timeout:
+            GLib.source_remove(self._queue_save_timeout)
+        self._queue_save_timeout = GLib.timeout_add_seconds(
+            2, self._save_queue)
+
+    def _replace_queue(self, rows):
+        """Swap the whole queue for new rows in one go."""
+        with self._queue_batch():
+            self.queue_store.clear()
+            fill_store(self.queue_store,
+                       (self._new_queue_row(row) for row in rows))
+        self._shuffle_history = []
+        self._next_hint = None
+
+    def play_rows(self, rows, start_index):
+        """Replace the queue with these rows and start playing one."""
+        self._replace_queue(rows)
+        if len(self.queue_store) > start_index:
+            self.play_queue_row(self.queue_store[start_index].iter)
+
+    def add_to_queue(self, rows, play_next=False):
+        if not rows:
+            return
+        position = -1
+        if play_next:
+            index = self._current_index()
+            position = 0 if index is None else index + 1
+        with self._queue_batch():
+            insert = self.queue_store.insert_with_valuesv
+            for offset, row in enumerate(rows):
+                insert(position if position < 0 else position + offset,
+                       ALL_COLUMNS, self._new_queue_row(row))
+        count = len(rows)
+        where = "to play next" if play_next else "to the queue"
+        self.show_message(
+            f"Added {count:,} track{'s' if count != 1 else ''} {where}.")
+
+    def move_to_play_next(self):
+        """Move the selected queue rows to just after the current track."""
+        rows = self.queue_list.selected_rows()
+        if not rows:
+            return
+        current = self.current_uid
+        moving = {row[COL_UID] for row in rows}
+        if current in moving:
+            return
+        with self._queue_batch():
+            self.queue_list.remove_selected()
+            index = self._current_index()
+            position = 0 if index is None else index + 1
+            insert = self.queue_store.insert_with_valuesv
+            for offset, row in enumerate(rows):
+                insert(position + offset, ALL_COLUMNS, row)
+
+    def remove_from_queue(self):
+        current_index = self._current_index()
+        with self._queue_batch():
+            removed = self.queue_list.remove_selected()
+        if current_index is not None and self._find_uid(
+                self.current_uid) is None:
+            # The playing track was removed: carry on from the row that
+            # has moved into its place.
+            earlier = sum(1 for i in removed if i < current_index)
+            self._next_hint = current_index - earlier
+
+    def clear_queue(self):
+        self._replace_queue([])
+
+    def _on_queue_changed(self, *_args):
+        if self._bulk_queue_change:
+            return
+        self.sidebar.queue_draw()
+        if self.stack.get_visible_child_name() == "queue":
+            self._update_status()
+        self._schedule_queue_save()
+
+    def _on_queue_activated(self, _list, index):
+        self.play_queue_row(self.queue_store[index].iter)
+
+    def _save_queue(self):
+        if self._queue_save_timeout:
+            GLib.source_remove(self._queue_save_timeout)
+            self._queue_save_timeout = 0
+        position = self._resume_position
+        if self.playback_state != "stopped":
+            position = self.player.position()
+        data = {
+            "paths": [row[COL_PATH] for row in self.queue_store],
+            "current": self._current_index(),
+            "position": position,
+        }
+        try:
+            write_json_atomically(QUEUE_FILE, data)
+        except OSError as error:
+            print(f"Spearmint: could not save the queue: {error}")
+        return False
+
+    def _load_queue(self):
+        data = read_json(QUEUE_FILE, {})
+        paths = data.get("paths") or []
+        if not paths:
+            return
+        current = data.get("current")
+        current_path = paths[current] if isinstance(current, int) and \
+            0 <= current < len(paths) else None
+        self._replace_queue(
+            track_to_row(track)
+            for track in self.library.tracks_by_paths(paths))
+        if current_path:
+            for row in self.queue_store:
+                if row[COL_PATH] == current_path:
+                    self.current_uid = row[COL_UID]
+                    self.current_track = row_to_track(row)
+                    self._resume_position = float(data.get("position") or 0)
+                    break
+        if self._queue_save_timeout:
+            GLib.source_remove(self._queue_save_timeout)
+            self._queue_save_timeout = 0
+        self._show_now_playing()
+        self._show_cover()
+
+    # =====================================================================
+    # Choosing what plays next
+    # =====================================================================
+
+    def _next_iter(self, automatic):
+        store = self.queue_store
+        count = len(store)
+        if count == 0:
+            return None
+        current = self._current_index()
+
+        if automatic and self.repeat_mode == "one" and current is not None:
+            return store[current].iter
+
+        if self.shuffle:
+            unplayed = [i for i in range(count)
+                        if not store[i][COL_PLAYED] and i != current]
+            if not unplayed:
+                if self.repeat_mode == "off" and automatic:
+                    return None
+                for row in store:
+                    row[COL_PLAYED] = False
+                unplayed = [i for i in range(count) if i != current] or \
+                    [current]
+            return store[random.choice(unplayed)].iter
+
+        if current is None:
+            index = self._next_hint or 0
+            if index < count:
+                return store[index].iter
+            return store[0].iter if self.repeat_mode == "all" else None
+        if current + 1 < count:
+            return store[current + 1].iter
+        if self.repeat_mode == "all":
+            return store[0].iter
+        return None
+
+    def _provide_next_track(self):
+        """Called just before a track ends, for gapless playback."""
+        it = self._next_iter(automatic=True)
+        if it is None:
+            return None
+        self._pending_uid = self.queue_store[it][COL_UID]
+        return self.queue_store[it][COL_PATH]
+
+    # =====================================================================
+    # Playback controls (also used by MPRIS)
+    # =====================================================================
+
+    def play_queue_row(self, it, start_position=0, remember=True):
+        store = self.queue_store
+        if remember and self.shuffle and self.current_uid is not None:
+            self._shuffle_history.append(self.current_uid)
+        self.current_uid = store[it][COL_UID]
+        store[it][COL_PLAYED] = True
+        self.current_track = row_to_track(store[it])
+        self._pending_uid = None
+        self._next_hint = None
+        self._resume_position = 0
+        self.player.play(store[it][COL_PATH], start_position)
+        self._on_track_changed()
+
+    def play(self):
+        if self.playback_state == "paused":
+            self.player.resume()
+            return
+        if self.playback_state == "playing":
+            return
+        it = self._find_uid(self.current_uid)
+        if it is not None:
+            self.play_queue_row(it, self._resume_position, remember=False)
+            return
+        it = self._next_iter(automatic=False)
+        if it is not None:
+            self.play_queue_row(it)
+            return
+        rows = self.library_list.all_rows()
+        if rows:
+            self.play_rows(rows, 0)
+
+    def pause(self):
+        self.player.pause()
+
+    def play_pause(self):
+        if self.playback_state == "playing":
+            self.pause()
+        else:
+            self.play()
+
+    def stop(self):
+        if self.playback_state != "stopped":
+            self._resume_position = 0
+        self.player.stop()
+
+    def next_track(self):
+        it = self._next_iter(automatic=False)
+        if it is not None:
+            self.play_queue_row(it)
+        else:
+            self.stop()
+
+    def previous_track(self):
+        if self.playback_state != "stopped" and \
+                self.player.position() > RESTART_THRESHOLD:
+            self.seek_to(0)
+            return
+        store = self.queue_store
+        if self.shuffle:
+            while self._shuffle_history:
+                it = self._find_uid(self._shuffle_history.pop())
+                if it is not None:
+                    self.play_queue_row(it, remember=False)
+                    return
+        current = self._current_index()
+        if current is None:
+            return
+        if current > 0:
+            self.play_queue_row(store[current - 1].iter, remember=False)
+        elif self.repeat_mode == "all" and len(store):
+            self.play_queue_row(store[len(store) - 1].iter, remember=False)
+        else:
+            self.seek_to(0)
+
+    def seek_to(self, seconds):
+        self.player.seek(seconds)
+        self.mpris.seeked(seconds)
+
+    def get_position(self):
+        if self.playback_state == "stopped":
+            return 0.0
+        return self.player.position()
+
+    # ---- volume ---------------------------------------------------------
+
+    def get_volume(self):
+        return self.volume_scale.get_value()
+
+    def set_volume(self, volume):
+        self.volume_scale.set_value(max(0.0, min(1.0, volume)))
+
+    def _on_volume_scale(self, scale):
+        if self.settings.get("muted"):
+            self.settings.set("muted", False)
+        self.player.set_volume(scale.get_value())
+        self._show_volume_icon()
+        self.mpris.notify("Volume")
+
+    def toggle_mute(self):
+        muted = not self.settings.get("muted")
+        self.settings.set("muted", muted)
+        self.player.set_volume(0 if muted else self.volume_scale.get_value())
+        self._show_volume_icon()
+
+    def _show_volume_icon(self):
+        volume = self.volume_scale.get_value()
+        if self.settings.get("muted") or volume == 0:
+            icon = "audio-volume-muted-symbolic"
+        elif volume < 0.34:
+            icon = "audio-volume-low-symbolic"
+        elif volume < 0.67:
+            icon = "audio-volume-medium-symbolic"
+        else:
+            icon = "audio-volume-high-symbolic"
+        self.mute_button.set_image(
+            Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.BUTTON))
+        self.mute_button.set_tooltip_text(
+            "Unmute" if self.settings.get("muted") else "Mute")
+
+    # ---- shuffle and repeat ------------------------------------------
+
+    def set_shuffle(self, shuffle):
+        self.shuffle = bool(shuffle)
+        self.settings.set("shuffle", self.shuffle)
+        self._syncing = True
+        self.shuffle_button.set_active(self.shuffle)
+        self.shuffle_menu_item.set_active(self.shuffle)
+        self._syncing = False
+        if self.shuffle:
+            # Start a fresh shuffle from the current track.
+            for row in self.queue_store:
+                row[COL_PLAYED] = row[COL_UID] == self.current_uid
+        self._shuffle_history = []
+        self.mpris.notify("Shuffle")
+
+    def set_repeat(self, mode):
+        self.repeat_mode = mode
+        self.settings.set("repeat", mode)
+        self._syncing = True
+        self.repeat_menu_items[mode].set_active(True)
+        self._syncing = False
+        self._show_repeat_mode()
+        self.mpris.notify("LoopStatus")
+
+    def _on_repeat_button(self, _button):
+        if self._syncing:
+            return
+        following = {"off": "all", "all": "one", "one": "off"}
+        self.set_repeat(following[self.repeat_mode])
+
+    def _on_repeat_menu_toggled(self, item, mode):
+        if item.get_active() and not self._syncing:
+            self.set_repeat(mode)
+
+    def _show_repeat_mode(self):
+        icon = "media-playlist-repeat-song-symbolic" \
+            if self.repeat_mode == "one" else "media-playlist-repeat-symbolic"
+        tooltip = {"off": "Repeat: off", "all": "Repeat: all tracks",
+                   "one": "Repeat: current track"}[self.repeat_mode]
+        self._syncing = True
+        self.repeat_button.set_icon_name(icon)
+        self.repeat_button.set_active(self.repeat_mode != "off")
+        self.repeat_button.set_tooltip_text(tooltip)
+        self._syncing = False
+
+    # =====================================================================
+    # Reacting to the player
+    # =====================================================================
+
+    def _on_track_started(self, _player, path):
+        self._failed_in_a_row = 0
+        # A gapless switch to the next track in the queue
+        if self._pending_uid is not None:
+            it = self._find_uid(self._pending_uid)
+            self._pending_uid = None
+            if it is not None and self.queue_store[it][COL_PATH] == path:
+                if self.shuffle and self.current_uid is not None:
+                    self._shuffle_history.append(self.current_uid)
+                self.current_uid = self.queue_store[it][COL_UID]
+                self.queue_store[it][COL_PLAYED] = True
+                self.current_track = row_to_track(self.queue_store[it])
+                self._on_track_changed()
+
+    def _on_state_changed(self, _player, state):
+        self.playback_state = state
+        playing = state == "playing"
+        self.play_button.set_icon_name(
+            "media-playback-pause-symbolic" if playing
+            else "media-playback-start-symbolic")
+        self.play_button.set_tooltip_text("Pause" if playing else "Play")
+        self.seek_scale.set_sensitive(state != "stopped")
+        self._mark_playing_rows()
+        self.mpris.notify("PlaybackStatus", "CanSeek")
+        if state == "stopped":
+            self._tick()
+
+    def _on_playback_finished(self, _player):
+        """The end of the queue was reached."""
+        self.current_uid = None
+        self._next_hint = None
+        self._resume_position = 0
+        for row in self.queue_store:
+            row[COL_PLAYED] = False
+        self._mark_playing_rows()
+
+    def _on_playback_error(self, _player, path, message):
+        name = os.path.basename(path) if path else "the track"
+        self.show_message(f"Could not play {name}: {message}")
+        self._failed_in_a_row += 1
+        if self._failed_in_a_row < MAX_FAILED_IN_A_ROW:
+            GLib.timeout_add(300, self._skip_after_error)
+
+    def _skip_after_error(self):
+        it = self._next_iter(automatic=True)
+        if it is not None:
+            self.play_queue_row(it)
+        return False
+
+    def _on_track_changed(self):
+        self._show_now_playing()
+        self._show_cover()
+        self._mark_playing_rows()
+        self.mpris.notify("Metadata", "CanSeek")
+        self._schedule_queue_save()
+
+    # ---- showing what is playing --------------------------------------
+
+    def _show_now_playing(self):
+        track = self.current_track
+        if not track:
+            self.now_playing_label.set_markup(
+                f"<b>{APP_NAME}</b>\n<small>Not playing</small>")
+            self.set_title(APP_NAME)
+            return
+        title = GLib.markup_escape_text(track["title"] or "")
+        details = " — ".join(
+            part for part in (track.get("artist"), track.get("album"))
+            if part)
+        self.now_playing_label.set_markup(
+            f"<b>{title}</b>\n<small>{GLib.markup_escape_text(details)}"
+            f"</small>")
+        self.now_playing_label.set_tooltip_text(
+            f"{track['title']}\n{details}")
+        self.set_title(f"{track['title']} – {track.get('artist') or ''}"
+                       .rstrip(" –"))
+        self.duration_label.set_text(format_time(track.get("duration")))
+
+    def _show_cover(self):
+        track = self.current_track
+        data = tags.find_cover(track["path"]) if track else None
+        pixbuf = pixbuf_from_bytes(data, 600)
+        self.cover_view.set_pixbuf(pixbuf)
+        self._write_cover_for_desktop(data if pixbuf else None)
+
+    @staticmethod
+    def _remove_old_cover_files():
+        """Tidy up covers left behind if Spearmint did not close properly."""
+        try:
+            for name in os.listdir(CACHE_DIR):
+                if name.startswith("now-playing-"):
+                    os.remove(os.path.join(CACHE_DIR, name))
+        except OSError:
+            pass
+
+    def _write_cover_for_desktop(self, data):
+        """Save the cover where the Cinnamon sound applet can read it."""
+        if self.current_cover_file:
+            try:
+                os.remove(self.current_cover_file)
+            except OSError:
+                pass
+            self.current_cover_file = None
+        if not data:
+            return
+        extension = ".png" if data[:4] == b"\x89PNG" else ".jpg"
+        # A new name each time makes the applet notice the change.
+        path = os.path.join(CACHE_DIR,
+                            f"now-playing-{int(time.time() * 1000)}"
+                            f"{extension}")
+        try:
+            with open(path, "wb") as handle:
+                handle.write(data)
+            self.current_cover_file = path
+        except OSError:
+            pass
+
+    def _mark_playing_rows(self):
+        """Put a play (or pause) symbol next to the playing track.
+
+        The rows that have the symbol are remembered, so most of the time
+        nothing needs searching - which matters with thousands of tracks.
+        """
+        icon = ""
+        if self.playback_state == "playing":
+            icon = ICON_PLAYING
+        elif self.playback_state == "paused":
+            icon = ICON_PAUSED
+        playing_path = self.current_track["path"] \
+            if self.current_track and icon else None
+        queue_uid = self.current_uid if icon else None
+
+        targets = [(self.queue_store, COL_UID, queue_uid),
+                   (self.library_list.store, COL_PATH, playing_path),
+                   (self.playlist_store, COL_PATH, playing_path)]
+        marked = {}
+        for store, column, key in targets:
+            if store is None:
+                continue
+            previous = self._marked.get(store)
+            if previous and previous[0] == key and \
+                    all(ref.valid() for ref in previous[1]):
+                refs = previous[1]
+            else:
+                if previous:
+                    for ref in previous[1]:
+                        if ref.valid():
+                            store[ref.get_path()][COL_ICON] = ""
+                refs = self._rows_matching(store, column, key)
+            for ref in refs:
+                row = store[ref.get_path()]
+                if row[COL_ICON] != icon:
+                    row[COL_ICON] = icon
+            marked[store] = (key, refs)
+        self._marked = marked
+
+    def _rows_matching(self, store, column, key):
+        if key is None:
+            return []
+        if store is self.queue_store:
+            it = self._find_uid(key)
+            return [Gtk.TreeRowReference.new(store, store.get_path(it))] \
+                if it is not None else []
+        refs = []
+        for row in store:
+            if row[COL_ICON]:
+                row[COL_ICON] = ""       # a stale symbol, e.g. after a drag
+            if row[column] == key:
+                refs.append(Gtk.TreeRowReference.new(store, row.path))
+        return refs
+
+    # ---- the seek bar ---------------------------------------------------
+
+    def _tick(self):
+        """Runs twice a second to move the seek bar along."""
+        if self.playback_state == "stopped":
+            if not self._dragging_seek:
+                self.seek_scale.set_range(0, 1)
+                self.seek_scale.set_value(0)
+                self.position_label.set_text(
+                    format_time(self._resume_position))
+            return True
+        duration = self.player.duration() or \
+            (self.current_track or {}).get("duration") or 0
+        if not self._dragging_seek and self._seek_target is None:
+            position = self.player.position()
+            self.seek_scale.set_range(0, max(duration, 1))
+            self.seek_scale.set_value(position)
+            self.position_label.set_text(format_time(position))
+        self.duration_label.set_text(format_time(duration))
+        if time.monotonic() - self._last_position_save > 60:
+            self._last_position_save = time.monotonic()
+            self._save_queue()
+        return True
+
+    def _on_seek_changed(self, scale, _scroll, value):
+        if self.playback_state == "stopped":
+            return True
+        self._seek_target = value
+        self.position_label.set_text(format_time(value))
+        if not self._seek_timeout:
+            self._seek_timeout = GLib.timeout_add(120, self._do_seek)
+        return False
+
+    def _do_seek(self):
+        self._seek_timeout = 0
+        if self._seek_target is not None:
+            self.seek_to(self._seek_target)
+            self._seek_target = None
+        return False
+
+    def _on_seek_press(self, *_args):
+        self._dragging_seek = True
+        return False
+
+    def _on_seek_release(self, *_args):
+        self._dragging_seek = False
+        return False
+
+    # =====================================================================
+    # Scanning the library
+    # =====================================================================
+
+    def start_scan(self):
+        folders = self.settings.get("music_folders") or []
+        if not folders:
+            self._update_library_page()
+            return False
+        if self._scanner is not None:
+            self._rescan_requested = True
+            self._scanner.cancel()
+            return False
+        self._scan_started_empty = self.library.track_count() == 0
+        self._last_scan_refresh = time.monotonic()
+        self.scan_spinner.start()
+        self.scan_label.set_text("Looking for music…")
+        self._scanner = Scanner(folders, self._on_scan_progress,
+                                self._on_scan_finished)
+        self._scanner.start()
+        return False
+
+    def _on_scan_progress(self, done, total):
+        if total:
+            self.scan_label.set_text(
+                f"Scanning library… {done:,} of {total:,}")
+        # On the very first scan, show music as it is found.
+        if self._scan_started_empty and \
+                time.monotonic() - self._last_scan_refresh > 5:
+            self._last_scan_refresh = time.monotonic()
+            self._refresh_library()
+        return False
+
+    def _on_scan_finished(self, summary):
+        self._scanner = None
+        self.scan_spinner.stop()
+        self.scan_label.set_text("")
+        if self._rescan_requested:
+            self._rescan_requested = False
+            self.start_scan()
+            return False
+        if summary.get("error"):
+            self.show_message(f"The library scan failed: {summary['error']}")
+        changes = summary["added"] + summary["updated"] + summary["removed"]
+        if changes or self._scan_started_empty:
+            self._refresh_library()
+        if changes:
+            parts = [f"{summary[key]:,} {label}" for key, label in
+                     (("added", "added"), ("updated", "updated"),
+                      ("removed", "removed")) if summary[key]]
+            self.show_message("Library updated: " + ", ".join(parts) + ".")
+        for folder in summary.get("skipped_folders", []):
+            self.show_message(
+                f"No music found in {folder} – is the drive connected?")
+        return False
+
+    def choose_first_folder(self):
+        path = choose_folder(self)
+        if path:
+            self.settings.set("music_folders", [path])
+            self.settings.save()
+            self._update_library_page()
+            self.start_scan()
+
+    def show_preferences(self):
+        dialog = PreferencesDialog(self, self.settings)
+        dialog.run()
+        if dialog.changed():
+            self.settings.set("music_folders", dialog.folders)
+            self.settings.save()
+            self._update_library_page()
+            self.start_scan()
+        dialog.destroy()
+
+    # =====================================================================
+    # Status bar and messages
+    # =====================================================================
+
+    def _update_status(self):
+        if self._message_timeout:
+            return
+        page = self.stack.get_visible_child_name()
+        store = {"library": self.library_list.store,
+                 "queue": self.queue_store,
+                 "playlist": self.playlist_store}.get(page)
+        if store is None:
+            self.status_label.set_text("")
+            return
+        total = sum(row[COL_DURATION] for row in store)
+        text = track_count_text(len(store), total)
+        if page == "queue":
+            text += " in the queue"
+        self.status_label.set_text(text)
+
+    def show_message(self, text, seconds=6):
+        """Show a message in the status bar for a few seconds."""
+        if self._message_timeout:
+            GLib.source_remove(self._message_timeout)
+        self.status_label.set_text(text)
+        self._message_timeout = GLib.timeout_add_seconds(
+            seconds, self._clear_message)
+
+    def _clear_message(self):
+        self._message_timeout = 0
+        self._update_status()
+        return False
+
+    # =====================================================================
+    # About
+    # =====================================================================
+
+    def show_about(self):
+        from spearmint import APP_DESCRIPTION, APP_WEBSITE, __version__
+        dialog = Gtk.AboutDialog(transient_for=self, modal=True)
+        dialog.set_program_name(APP_NAME)
+        dialog.set_version(__version__)
+        dialog.set_comments(APP_DESCRIPTION)
+        dialog.set_website(APP_WEBSITE)
+        dialog.set_website_label("Spearmint on GitHub")
+        dialog.set_license_type(Gtk.License.MIT_X11)
+        dialog.set_logo_icon_name("spearmint")
+        dialog.run()
+        dialog.destroy()

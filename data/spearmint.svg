@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Spearmint icon: a mint leaf with a musical note -->
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="leaf" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#9bdc6a"/>
+      <stop offset="1" stop-color="#4f9e33"/>
+    </linearGradient>
+  </defs>
+  <!-- leaf -->
+  <path d="M64 8 C100 26 116 58 104 90 C94 114 70 122 64 122 C58 122 34 114 24 90 C12 58 28 26 64 8 Z"
+        fill="url(#leaf)" stroke="#3d7d28" stroke-width="3"/>
+  <!-- central vein -->
+  <path d="M64 18 L64 118" stroke="#3d7d28" stroke-width="2.5" stroke-linecap="round" opacity="0.55"/>
+  <!-- side veins -->
+  <g stroke="#3d7d28" stroke-width="2" stroke-linecap="round" fill="none" opacity="0.35">
+    <path d="M64 40 C54 36 44 36 36 40"/>
+    <path d="M64 40 C74 36 84 36 92 40"/>
+    <path d="M64 96 C54 94 44 92 36 86"/>
+    <path d="M64 96 C74 94 84 92 92 86"/>
+  </g>
+  <!-- musical note -->
+  <g fill="#ffffff" stroke="#2f6420" stroke-width="2">
+    <path d="M60 46 L84 40 L84 80 L78 80 L78 52 L66 55 L66 86 L60 86 Z" stroke-linejoin="round"/>
+    <ellipse cx="55" cy="87" rx="10" ry="7.5" transform="rotate(-20 55 87)"/>
+    <ellipse cx="73" cy="81" rx="10" ry="7.5" transform="rotate(-20 73 81)"/>
+  </g>
+</svg>

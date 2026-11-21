@@ -1,0 +1,84 @@
+"""Settings and file locations for Spearmint.
+
+Settings are kept as JSON in ~/.config/spearmint/settings.json.
+The library database, playlists and saved queue live in
+~/.local/share/spearmint/, and temporary files (such as the cover image
+shared with the Cinnamon sound applet) in ~/.cache/spearmint/.
+"""
+
+import json
+import os
+
+from gi.repository import GLib
+
+CONFIG_DIR = os.path.join(GLib.get_user_config_dir(), "spearmint")
+DATA_DIR = os.path.join(GLib.get_user_data_dir(), "spearmint")
+CACHE_DIR = os.path.join(GLib.get_user_cache_dir(), "spearmint")
+PLAYLIST_DIR = os.path.join(DATA_DIR, "playlists")
+
+SETTINGS_FILE = os.path.join(CONFIG_DIR, "settings.json")
+DATABASE_FILE = os.path.join(DATA_DIR, "library.db")
+QUEUE_FILE = os.path.join(DATA_DIR, "queue.json")
+
+DEFAULTS = {
+    "music_folders": [],
+    "volume": 0.8,
+    "muted": False,
+    "shuffle": False,
+    "repeat": "off",            # "off", "all" or "one"
+    "window_width": 1200,
+    "window_height": 760,
+    "window_maximised": False,
+    "sidebar_width": 210,
+    "browser_height": 220,
+    "artist_list_width": 300,
+    "hidden_columns": ["genre", "bitrate"],
+    "column_widths": {},
+}
+
+
+def ensure_dirs():
+    """Create Spearmint's folders if they do not exist yet."""
+    for folder in (CONFIG_DIR, DATA_DIR, CACHE_DIR, PLAYLIST_DIR):
+        os.makedirs(folder, exist_ok=True)
+
+
+def write_json_atomically(path, data):
+    """Write JSON to a temporary file first, then swap it into place,
+    so a crash part-way through never leaves a half-written file."""
+    temp_path = path + ".tmp"
+    with open(temp_path, "w", encoding="utf-8") as handle:
+        json.dump(data, handle, indent=2, ensure_ascii=False)
+    os.replace(temp_path, path)
+
+
+def read_json(path, fallback):
+    """Read a JSON file, returning 'fallback' if it is missing or damaged."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return fallback
+
+
+class Settings:
+    """A small wrapper round a dictionary that is saved to disk."""
+
+    def __init__(self):
+        ensure_dirs()
+        self._values = dict(DEFAULTS)
+        stored = read_json(SETTINGS_FILE, {})
+        if isinstance(stored, dict):
+            self._values.update(stored)
+
+    def get(self, key):
+        return self._values.get(key, DEFAULTS.get(key))
+
+    def set(self, key, value):
+        self._values[key] = value
+
+    def save(self):
+        try:
+            write_json_atomically(SETTINGS_FILE, self._values)
+        except OSError as error:
+            print(f"Spearmint: could not save settings: {error}")

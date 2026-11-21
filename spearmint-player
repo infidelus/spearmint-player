@@ -1,0 +1,17 @@
+#!/usr/bin/python3
+"""Launcher for Spearmint.
+
+Run it from the project folder with:  ./spearmint-player
+"""
+
+import os
+import sys
+
+# Make sure the 'spearmint' package next to this file can be found, even when
+# the launcher is started from somewhere else (e.g. the applications menu).
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+from spearmint.app import main  # noqa: E402
+
+if __name__ == "__main__":
+    main()

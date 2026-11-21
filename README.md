@@ -1,2 +1,126 @@
-# spearmint-player
-A Cinnamon-native music player with a graphic equaliser and MusicBrainz tagging
+# Spearmint
+
+A Cinnamon-native music player with a graphic equaliser and MusicBrainz tagging.
+
+Spearmint is a straightforward music player for Linux Mint. It is built with
+GTK 3 and GStreamer, the same building blocks as Mint's own applications, so
+it follows your Cinnamon theme (light or dark), icons and fonts.
+
+It aims to be a *good* music player, not one that does a million things.
+
+## Features
+
+Working now:
+
+- **Music library**: scans your music folders into a fast local database.
+  Browse by artist and album, or search titles, artists and albums. Rescans
+  only read new or changed files, so they are quick even with tens of
+  thousands of tracks.
+- **Plays the popular formats**: MP3, FLAC, Ogg Vorbis, Opus, AAC/M4A, ALAC,
+  WMA, WAV, AIFF, APE and WavPack.
+- **Gapless playback**: live albums and DJ mixes flow from one track to the
+  next without a pause.
+- **Play queue**: drag and drop to reorder, *Play Next*, *Add to Queue*,
+  shuffle and repeat (all tracks or the current track). The queue and your
+  place in it are remembered between sessions.
+- **Playlists**: create, rename and delete them, and add tracks from the
+  right-click menu. They are saved as ordinary `.m3u8` files.
+- **Track list columns**: track number, title, artist, album, year, genre,
+  length, format and bitrate. Right-click a column heading to show or hide
+  columns.
+- **Cover art**: shows the embedded cover, or a `cover.jpg` / `folder.jpg`
+  in the album folder.
+- **Desktop integration**: the Cinnamon sound applet shows what is playing
+  (with the cover) and has play/pause/next/previous buttons, and your
+  keyboard's media keys work.
+
+Planned:
+
+- A 10-band graphic equaliser with presets
+- Tag editing, and renaming files from a pattern (Puddletag-style, e.g.
+  `%artist%/%year% - %album%/%track% - %title%`)
+- MusicBrainz look-up by search or CD barcode
+- Fetching and embedding cover art (from the Cover Art Archive) and lyrics
+
+## Installing on Linux Mint
+
+Spearmint needs a few packages, most of which Mint already has installed:
+
+```bash
+sudo apt install git python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0 gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav python3-mutagen python3-musicbrainzngs python3-requests
+```
+
+Download Spearmint:
+
+```bash
+git clone https://github.com/infidelus/spearmint-player.git ~/Applications/spearmint-player
+```
+
+You can try it straight away:
+
+```bash
+~/Applications/spearmint-player/spearmint-player
+```
+
+To add it to your applications menu (under *Sound & Video*):
+
+```bash
+~/Applications/spearmint-player/install.sh
+```
+
+To update to the latest version later:
+
+```bash
+git -C ~/Applications/spearmint-player pull
+```
+
+The first time you start Spearmint it asks for your music folder. The first
+scan of a large library takes a few minutes; music appears as it is found.
+You can add more folders in *Edit → Preferences*.
+
+## Keyboard shortcuts
+
+| Key | Action |
+| --- | --- |
+| Space | Play / pause |
+| Alt+Right | Next track |
+| Alt+Left | Previous track (or back to the start of the track) |
+| Ctrl+U | Shuffle on/off |
+| Ctrl+F | Search the library |
+| Ctrl+N | New playlist |
+| Ctrl+S | Save the queue as a playlist |
+| Delete | Remove the selected tracks from the queue or playlist |
+| F5 | Rescan the library |
+| Ctrl+Q | Quit |
+
+## Where Spearmint keeps things
+
+| What | Where |
+| --- | --- |
+| Settings | `~/.config/spearmint/settings.json` |
+| Library database | `~/.local/share/spearmint/library.db` |
+| Playlists | `~/.local/share/spearmint/playlists/` |
+| Saved queue | `~/.local/share/spearmint/queue.json` |
+
+Spearmint only ever *reads* your music files at the moment. The library
+database can be deleted safely; it is rebuilt on the next scan.
+
+## Project layout
+
+| File | What it does |
+| --- | --- |
+| `spearmint-player` | The launcher |
+| `spearmint/app.py` | Starts the application |
+| `spearmint/window.py` | The main window, and what plays when |
+| `spearmint/player.py` | Playback, using GStreamer |
+| `spearmint/library.py` | The library database and folder scanner |
+| `spearmint/tags.py` | Reading tags and cover art, using Mutagen |
+| `spearmint/playlists.py` | Loading and saving playlists |
+| `spearmint/mpris.py` | Talking to the Cinnamon sound applet and media keys |
+| `spearmint/widgets.py` | The track list and cover view |
+| `spearmint/dialogs.py` | Preferences and other dialogue boxes |
+| `spearmint/config.py` | Settings and file locations |
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).

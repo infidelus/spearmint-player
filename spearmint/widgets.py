@@ -1,0 +1,399 @@
+"""Reusable pieces of the user interface: the track list and cover view."""
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, GdkPixbuf, GLib, GObject, Gtk, Pango  # noqa: E402
+
+from spearmint.library import UNKNOWN_ALBUM, UNKNOWN_ARTIST  # noqa: E402
+
+# ---- the columns of every track list's data store ------------------------
+(
+    COL_ID, COL_ICON, COL_TRACKNO, COL_TITLE, COL_ARTIST, COL_ALBUM,
+    COL_YEAR, COL_GENRE, COL_LENGTH, COL_FORMAT, COL_BITRATE, COL_PATH,
+    COL_DURATION, COL_SORT_TRACK, COL_BITRATE_NUM, COL_PLAYED, COL_UID,
+    COL_ALBUMARTIST,
+) = range(18)
+
+STORE_TYPES = (
+    GObject.TYPE_INT64, str, str, str, str, str,
+    str, str, str, str, str, str,
+    float, int, int, bool, GObject.TYPE_INT64,
+    str,
+)
+
+# key, heading, text column, sort column, default width, right-aligned
+COLUMNS = (
+    ("track", "#", COL_TRACKNO, COL_SORT_TRACK, 44, True),
+    ("title", "Title", COL_TITLE, COL_TITLE, 260, False),
+    ("artist", "Artist", COL_ARTIST, COL_ARTIST, 180, False),
+    ("album", "Album", COL_ALBUM, COL_ALBUM, 200, False),
+    ("year", "Year", COL_YEAR, COL_YEAR, 60, False),
+    ("genre", "Genre", COL_GENRE, COL_GENRE, 110, False),
+    ("length", "Length", COL_LENGTH, COL_DURATION, 70, True),
+    ("format", "Format", COL_FORMAT, COL_FORMAT, 90, False),
+    ("bitrate", "Bitrate", COL_BITRATE, COL_BITRATE_NUM, 85, True),
+)
+
+ICON_PLAYING = "media-playback-start-symbolic"
+ICON_PAUSED = "media-playback-pause-symbolic"
+
+
+# ---- formatting helpers ---------------------------------------------------
+
+def format_time(seconds):
+    """3:07, or 1:02:45 for anything over an hour."""
+    seconds = int(seconds or 0)
+    hours, rest = divmod(seconds, 3600)
+    minutes, secs = divmod(rest, 60)
+    if hours:
+        return f"{hours}:{minutes:02d}:{secs:02d}"
+    return f"{minutes}:{secs:02d}"
+
+
+def format_total(seconds):
+    """A friendly total, such as '2 hours 5 minutes' or '3 days 4 hours'."""
+    seconds = int(seconds or 0)
+    days, rest = divmod(seconds, 86400)
+    hours, rest = divmod(rest, 3600)
+    minutes = rest // 60
+
+    def plural(number, word):
+        return f"{number} {word}{'' if number == 1 else 's'}"
+
+    if days:
+        return f"{plural(days, 'day')} {plural(hours, 'hour')}"
+    if hours:
+        return f"{plural(hours, 'hour')} {plural(minutes, 'minute')}"
+    return plural(minutes, "minute")
+
+
+def track_count_text(count, seconds):
+    word = "track" if count == 1 else "tracks"
+    return f"{count:,} {word}, {format_total(seconds)}"
+
+
+# ---- converting between track dictionaries and store rows ---------------
+
+def track_to_row(track, uid=0):
+    number = track.get("tracknumber") or 0
+    disc = track.get("discnumber") or 0
+    bitrate = track.get("bitrate") or 0
+    return [
+        track.get("id") or 0,
+        "",
+        str(number) if number else "",
+        track.get("title") or "",
+        track.get("artist") or UNKNOWN_ARTIST,
+        track.get("album") or UNKNOWN_ALBUM,
+        track.get("year") or "",
+        track.get("genre") or "",
+        format_time(track.get("duration")),
+        track.get("format") or "",
+        f"{bitrate // 1000} kbps" if bitrate else "",
+        track["path"],
+        float(track.get("duration") or 0),
+        disc * 1000 + number,
+        bitrate,
+        False,
+        uid,
+        track.get("albumartist") or "",
+    ]
+
+
+def row_to_track(row):
+    """Turn a store row back into a track dictionary."""
+    return {
+        "id": row[COL_ID],
+        "path": row[COL_PATH],
+        "title": row[COL_TITLE],
+        "artist": row[COL_ARTIST],
+        "albumartist": row[COL_ALBUMARTIST],
+        "album": row[COL_ALBUM],
+        "year": row[COL_YEAR],
+        "genre": row[COL_GENRE],
+        "tracknumber": row[COL_SORT_TRACK] % 1000,
+        "duration": row[COL_DURATION],
+        "format": row[COL_FORMAT],
+    }
+
+
+def new_store():
+    return Gtk.ListStore(*STORE_TYPES)
+
+
+ALL_COLUMNS = list(range(len(STORE_TYPES)))
+
+
+def fill_store(store, rows):
+    """Add many rows quickly (much faster than store.append for big
+    lists, which matters with a library of thousands of tracks)."""
+    insert = store.insert_with_valuesv
+    for row in rows:
+        insert(-1, ALL_COLUMNS, row)
+
+
+def pixbuf_from_bytes(data, size=None):
+    """Load an image from bytes, or return None if it cannot be read."""
+    if not data:
+        return None
+    loader = GdkPixbuf.PixbufLoader()
+    try:
+        if size:
+            loader.connect("size-prepared", _keep_within, size)
+        loader.write(data)
+        loader.close()
+        return loader.get_pixbuf()
+    except GLib.Error:
+        try:
+            loader.close()
+        except GLib.Error:
+            pass
+        return None
+
+
+def _keep_within(loader, width, height, size):
+    scale = min(size / max(width, 1), size / max(height, 1), 1.0)
+    loader.set_size(max(1, int(width * scale)), max(1, int(height * scale)))
+
+
+# ---- the track list -------------------------------------------------------
+
+class TrackList(Gtk.ScrolledWindow):
+    """A scrolling list of tracks with Spearmint's standard columns.
+
+    In 'library' mode the columns can be clicked to sort. In 'queue' and
+    'playlist' mode rows can instead be dragged to change their order.
+
+    Signals:
+        track-activated(index)  a row was double-clicked or Enter pressed
+        menu-requested(event)   the user right-clicked
+        delete-pressed()        the Delete key was pressed
+    """
+
+    __gsignals__ = {
+        "track-activated": (GObject.SignalFlags.RUN_FIRST, None, (int,)),
+        "menu-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
+        "delete-pressed": (GObject.SignalFlags.RUN_FIRST, None, ()),
+    }
+
+    # Every track list, so a column hidden in one is hidden in all.
+    instances = []
+
+    def __init__(self, settings, mode="library"):
+        super().__init__()
+        self.settings = settings
+        self.mode = mode
+        self._sort = None
+        self.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        self.set_shadow_type(Gtk.ShadowType.NONE)
+
+        self.view = Gtk.TreeView()
+        self.view.set_fixed_height_mode(True)   # much faster for big lists
+        self.view.set_enable_search(False)
+        self.view.set_rubber_banding(True)
+        self.view.get_selection().set_mode(Gtk.SelectionMode.MULTIPLE)
+        self.view.connect("row-activated", self._on_row_activated)
+        self.view.connect("button-press-event", self._on_button_press)
+        self.view.connect("key-press-event", self._on_key_press)
+        if mode != "library":
+            self.view.set_reorderable(True)
+        self.add(self.view)
+
+        self.columns = {}
+        widths = settings.get("column_widths") or {}
+        hidden = set(settings.get("hidden_columns") or [])
+
+        icon_renderer = Gtk.CellRendererPixbuf()
+        icon_column = Gtk.TreeViewColumn("", icon_renderer, icon_name=COL_ICON)
+        icon_column.set_sizing(Gtk.TreeViewColumnSizing.FIXED)
+        icon_column.set_fixed_width(28)
+        self.view.append_column(icon_column)
+
+        for key, heading, text_col, sort_col, width, right in COLUMNS:
+            renderer = Gtk.CellRendererText()
+            renderer.set_property("ellipsize", Pango.EllipsizeMode.END)
+            if right:
+                renderer.set_property("xalign", 1.0)
+            column = Gtk.TreeViewColumn(heading, renderer, text=text_col)
+            column.set_sizing(Gtk.TreeViewColumnSizing.FIXED)
+            column.set_fixed_width(int(widths.get(key, width)))
+            column.set_resizable(True)
+            column.set_expand(key == "title")
+            if right:
+                column.set_alignment(1.0)
+            if mode == "library":
+                column.set_sort_column_id(sort_col)
+            column.set_visible(key not in hidden)
+            # Right-clicking a heading offers to show or hide columns.
+            column.set_clickable(True)
+            label = Gtk.Label(label=heading)
+            label.show()
+            column.set_widget(label)
+            self.view.append_column(column)
+            column.get_button().connect(
+                "button-press-event", self._on_header_press)
+            self.columns[key] = column
+
+        TrackList.instances.append(self)
+        self.connect("destroy", lambda *_: TrackList.instances.remove(self))
+
+    # ---- store handling -----------------------------------------------
+
+    @property
+    def store(self):
+        return self.view.get_model()
+
+    def set_store(self, store):
+        """Show a new store, keeping the user's chosen sort order."""
+        if self.mode == "library" and self._sort is not None:
+            store.set_sort_column_id(*self._sort)
+        if self.mode == "library":
+            store.connect("sort-column-changed", self._remember_sort)
+        self.view.set_model(store)
+
+    def _remember_sort(self, store):
+        column, order = store.get_sort_column_id()
+        if column is not None:
+            self._sort = (column, order)
+
+    def selected_paths(self):
+        model, paths = self.view.get_selection().get_selected_rows()
+        return paths
+
+    def selected_rows(self):
+        """Copies of the selected rows, in display order."""
+        store = self.store
+        return [list(store[path]) for path in self.selected_paths()]
+
+    def all_rows(self):
+        return [list(row) for row in self.store] if self.store else []
+
+    def remove_selected(self):
+        """Remove the selected rows from the store; returns their indices."""
+        store = self.store
+        paths = self.selected_paths()
+        indices = [path.get_indices()[0] for path in paths]
+        for path in reversed(paths):
+            store.remove(store.get_iter(path))
+        return indices
+
+    # ---- events -------------------------------------------------------
+
+    def _on_row_activated(self, view, path, column):
+        self.emit("track-activated", path.get_indices()[0])
+
+    def _on_button_press(self, view, event):
+        if event.type == Gdk.EventType.BUTTON_PRESS and event.button == 3:
+            hit = view.get_path_at_pos(int(event.x), int(event.y))
+            selection = view.get_selection()
+            if hit and not selection.path_is_selected(hit[0]):
+                selection.unselect_all()
+                selection.select_path(hit[0])
+            if hit:
+                self.emit("menu-requested", event)
+            return True
+        return False
+
+    def _on_key_press(self, view, event):
+        if event.keyval == Gdk.KEY_Delete:
+            self.emit("delete-pressed")
+            return True
+        if event.keyval == Gdk.KEY_Menu:
+            self.emit("menu-requested", event)
+            return True
+        return False
+
+    def _on_header_press(self, button, event):
+        if event.button != 3:
+            return False
+        menu = Gtk.Menu()
+        for key, heading, *_rest in COLUMNS:
+            item = Gtk.CheckMenuItem(label=heading if key != "track"
+                                     else "Track Number")
+            item.set_active(self.columns[key].get_visible())
+            item.connect("toggled", self._on_column_toggled, key)
+            menu.append(item)
+        menu.show_all()
+        menu.popup_at_pointer(event)
+        return True
+
+    def _on_column_toggled(self, item, key):
+        hidden = set(self.settings.get("hidden_columns") or [])
+        if item.get_active():
+            hidden.discard(key)
+        else:
+            hidden.add(key)
+        self.settings.set("hidden_columns", sorted(hidden))
+        for track_list in TrackList.instances:
+            track_list.columns[key].set_visible(key not in hidden)
+
+    def column_widths(self):
+        return {key: column.get_width() for key, column in self.columns.items()
+                if column.get_visible() and column.get_width() > 0}
+
+
+# ---- the cover view -------------------------------------------------------
+
+class CoverView(Gtk.DrawingArea):
+    """Shows the current cover, square and as wide as the sidebar."""
+
+    def __init__(self):
+        super().__init__()
+        self._pixbuf = None
+        self.set_margin_start(8)
+        self.set_margin_end(8)
+        self.set_margin_bottom(8)
+        self.set_margin_top(8)
+        self.connect("draw", self._on_draw)
+
+    def set_pixbuf(self, pixbuf):
+        self._pixbuf = pixbuf
+        self.queue_draw()
+
+    def do_get_request_mode(self):
+        return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
+
+    def do_get_preferred_width(self):
+        return 100, 200
+
+    def do_get_preferred_height_for_width(self, width):
+        return width, width
+
+    def _on_draw(self, widget, cr):
+        width = widget.get_allocated_width()
+        height = widget.get_allocated_height()
+        if self._pixbuf is None:
+            self._draw_placeholder(cr, width, height)
+            return False
+        pw, ph = self._pixbuf.get_width(), self._pixbuf.get_height()
+        scale = min(width / pw, height / ph)
+        scaled = self._pixbuf.scale_simple(
+            max(1, int(pw * scale)), max(1, int(ph * scale)),
+            GdkPixbuf.InterpType.BILINEAR)
+        x = (width - scaled.get_width()) / 2
+        y = (height - scaled.get_height()) / 2
+        Gdk.cairo_set_source_pixbuf(cr, scaled, x, y)
+        cr.paint()
+        return False
+
+    def _draw_placeholder(self, cr, width, height):
+        context = self.get_style_context()
+        colour = context.get_color(context.get_state())
+        cr.set_source_rgba(colour.red, colour.green, colour.blue, 0.06)
+        cr.rectangle(0, 0, width, height)
+        cr.fill()
+        size = max(16, min(width, height) // 3)
+        theme = Gtk.IconTheme.get_default()
+        info = theme.lookup_icon("audio-x-generic-symbolic", size, 0)
+        if info is None:
+            return
+        try:
+            icon, _symbolic = info.load_symbolic_for_context(context)
+        except GLib.Error:
+            return
+        Gdk.cairo_set_source_pixbuf(
+            cr, icon, (width - icon.get_width()) / 2,
+            (height - icon.get_height()) / 2)
+        cr.paint_with_alpha(0.35)

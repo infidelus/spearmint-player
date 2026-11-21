@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Spearmint
+GenericName=Music Player
+Comment=Play and organise your music library
+Exec=@EXEC@
+Icon=spearmint
+Terminal=false
+Categories=GTK;AudioVideo;Audio;Player;
+Keywords=music;audio;player;playlist;mp3;flac;
+StartupNotify=true
+StartupWMClass=spearmint
