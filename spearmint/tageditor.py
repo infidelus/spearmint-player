@@ -207,64 +207,255 @@ class TagEditorDialog(Gtk.Dialog):
 
 
 class ReviewDialog(Gtk.Dialog):
-    """Lists every change before anything is written."""
+    """Shows every change before anything is written, as a table with a row
+    per file and a column per field, and lets you correct any value.
+
+    * Double-click a value (or press F2) to change it.
+    * To change a whole column, click its heading - which selects every
+      track - then double-click any value in that column: what you type
+      is used for all the selected tracks. Ctrl+click and Shift+click
+      select just some of them.
+
+    'originals' ({path: {field: value}}) lets values that are not changing
+    be shown and edited too. After the dialogue closes, changes() gives
+    the final set, including your corrections.
+    """
+
+    NOT_EDITABLE = ("cover", "folder_cover")
 
     def __init__(self, parent, changes, action_label="_Write Tags",
-                 heading=None):
+                 heading=None, originals=None):
         super().__init__(title="Review Changes", transient_for=parent,
                          modal=True)
-        self.set_default_size(760, 440)
+        self.set_default_size(980, 520)
         self.add_buttons("_Back", Gtk.ResponseType.CANCEL,
                          action_label, Gtk.ResponseType.OK)
         self.set_default_response(Gtk.ResponseType.OK)
+        self._original_changes = changes
+        self._originals = originals or {}
+        self._selected_before = []
+        self._noted_at = 0
+
+        # The fields that change anywhere, in a sensible order
+        order = list(tags.EDIT_FIELDS)
+        from spearmint.extratags import EXTRA_FIELDS
+        order += list(EXTRA_FIELDS) + ["cover", "folder_cover"]
+        present = {field for fields in changes.values() for field in fields}
+        self.fields = [f for f in order if f in present] + \
+            sorted(present - set(order))
+
         box = self.get_content_area()
         box.set_border_width(12)
         box.set_spacing(8)
+        self.heading = Gtk.Label(xalign=0)
+        self.heading_text = heading
+        box.pack_start(self.heading, False, False, 0)
+        hint = Gtk.Label(
+            label="Double-click a value to change it. To change a whole "
+                  "column, click its heading (this selects every track), "
+                  "then double-click any value in it. Values about to "
+                  "change are in bold; hover over one to see what it was.",
+            xalign=0, wrap=True)
+        hint.get_style_context().add_class("dim-label")
+        box.pack_start(hint, False, False, 0)
 
+        # path, file name, then for each field: new, old, weight, editable
+        types = [str, str]
+        for _field in self.fields:
+            types += [str, str, int, bool]
+        self.store = Gtk.ListStore(*types)
+        for path, differences in changes.items():
+            row = [path, os.path.basename(path)]
+            for field in self.fields:
+                if field in differences:
+                    old, new = differences[field]
+                    has_value = True
+                else:
+                    old = self._originals.get(path, {}).get(field)
+                    has_value = old is not None
+                    old = new = old or ""
+                editable = has_value and field not in self.NOT_EDITABLE
+                row += [new, old, self._weight(old, new), editable]
+            self.store.append(row)
+
+        self.view = Gtk.TreeView(model=self.store)
+        self.view.set_enable_search(False)
+        self.view.get_selection().set_mode(Gtk.SelectionMode.MULTIPLE)
+        self.view.set_has_tooltip(True)
+        self.view.connect("query-tooltip", self._on_tooltip)
+        self.view.connect("button-press-event", self._remember_selection)
+        self.view.connect("key-press-event", self._on_key)
+
+        file_column = Gtk.TreeViewColumn("File", Gtk.CellRendererText(
+            ellipsize=Pango.EllipsizeMode.MIDDLE), text=1)
+        file_column.set_sizing(Gtk.TreeViewColumnSizing.FIXED)
+        file_column.set_fixed_width(200)
+        file_column.set_resizable(True)
+        file_column.set_clickable(True)
+        file_column.connect("clicked", lambda *_: self._select_all())
+        self.view.append_column(file_column)
+
+        self.columns = {}
+        for index, field in enumerate(self.fields):
+            base = 2 + index * 4
+            renderer = Gtk.CellRendererText(
+                ellipsize=Pango.EllipsizeMode.END)
+            renderer.connect("edited", self._on_edited, field, base)
+            renderer.connect("editing-started", self._on_editing_started)
+            column = Gtk.TreeViewColumn(tags.field_name(field), renderer,
+                                        text=base, weight=base + 2,
+                                        editable=base + 3)
+            column.set_resizable(True)
+            column.set_sizing(Gtk.TreeViewColumnSizing.FIXED)
+            column.set_fixed_width(110 if field in NUMBER_FIELDS else 190)
+            column.set_clickable(True)
+            column.connect("clicked", lambda *_: self._select_all())
+            self.view.append_column(column)
+            self.columns[column] = (field, base)
+
+        scroller = Gtk.ScrolledWindow(shadow_type=Gtk.ShadowType.IN)
+        scroller.add(self.view)
+        box.pack_start(scroller, True, True, 0)
+        self.status = Gtk.Label(xalign=0)
+        self.status.get_style_context().add_class("dim-label")
+        box.pack_start(self.status, False, False, 0)
+        self._update_heading()
+        self.show_all()
+
+    @staticmethod
+    def _weight(old, new):
+        return Pango.Weight.BOLD if old != new else Pango.Weight.NORMAL
+
+    # ---- selecting and editing ------------------------------------------
+
+    def _select_all(self):
+        self.view.get_selection().select_all()
+        self.status.set_text(
+            "Every track is selected: double-click any value in a column to "
+            "change that column for all of them.")
+
+    def _selected_paths(self):
+        _model, paths = self.view.get_selection().get_selected_rows()
+        return [p.get_indices()[0] for p in paths]
+
+    def _remember_selection(self, _view, event):
+        """Note which tracks are selected when a click begins.
+
+        A double-click arrives as two clicks, and the first one narrows the
+        selection down to the row clicked before the edit starts. So the
+        selection is noted at the first click, and the second click of a
+        double-click (which follows within moments) leaves it alone."""
+        from gi.repository import Gdk
+        if event.type != Gdk.EventType.BUTTON_PRESS:
+            return False
+        if self._noted_at and event.time - self._noted_at < 700:
+            return False
+        self._noted_at = event.time
+        self._selected_before = self._selected_paths()
+        return False
+
+    def _on_editing_started(self, _renderer, editable, _path):
+        if not self._selected_before:
+            self._selected_before = self._selected_paths()
+        editable.connect("editing-done", lambda *_: GLib.timeout_add(
+            50, self._forget_selection))
+
+    def _forget_selection(self):
+        self._selected_before = []
+        self._noted_at = 0
+        return False
+
+    def _on_key(self, view, event):
+        from gi.repository import Gdk
+        if event.keyval == Gdk.KEY_F2:
+            path, column = view.get_cursor()
+            if path is not None and column in self.columns:
+                self._selected_before = self._selected_paths()
+                view.set_cursor(path, column, True)
+            return True
+        return False
+
+    def _on_edited(self, _renderer, path_text, text, field, base):
+        text = text.strip()
+        if field in NUMBER_FIELDS and text and not text.isdigit():
+            self.status.set_text(
+                f"“{tags.field_name(field)}” must be a whole number.")
+            return
+        if field in NUMBER_FIELDS and text:
+            text = str(int(text))
+        index = int(path_text)
+        rows = self._selected_before if index in self._selected_before \
+            else [index]
+        changed = 0
+        for row_index in rows:
+            row = self.store[row_index]
+            if not row[base + 3]:          # nothing to edit for this file
+                continue
+            row[base] = text
+            row[base + 2] = self._weight(row[base + 1], text)
+            changed += 1
+        # Show the tracks that were changed as selected again.
+        selection = self.view.get_selection()
+        for row_index in rows:
+            selection.select_path(Gtk.TreePath(row_index))
+        if changed > 1:
+            self.status.set_text(f"Changed “{tags.field_name(field)}” "
+                                 f"for {changed} tracks.")
+        else:
+            self.status.set_text("")
+        self._update_heading()
+
+    def _on_tooltip(self, view, x, y, keyboard, tooltip):
+        found, x, y, model, path, it = view.get_tooltip_context(
+            x, y, keyboard)
+        if not found:
+            return False
+        bx, by = view.convert_widget_to_bin_window_coords(x, y)
+        hit = view.get_path_at_pos(bx, by)
+        if not hit or hit[1] not in self.columns:
+            tooltip.set_text(model[it][0])        # the full path
+            return True
+        field, base = self.columns[hit[1]]
+        new, old = model[it][base], model[it][base + 1]
+        if new == old:
+            return False
+        tooltip.set_text(f"Was: {old or '(empty)'}\nWill be: "
+                         f"{new or '(removed)'}")
+        return True
+
+    # ---- the result -------------------------------------------------------
+
+    def changes(self):
+        """{path: {field: (old, new)}} with your corrections; values put
+        back to what they were are left out."""
+        result = {}
+        for row in self.store:
+            path = row[0]
+            differences = {}
+            for index, field in enumerate(self.fields):
+                base = 2 + index * 4
+                new, old = row[base], row[base + 1]
+                if field in self.NOT_EDITABLE:
+                    original = self._original_changes.get(path, {})
+                    if field in original:
+                        differences[field] = original[field]
+                elif new != old:
+                    differences[field] = (old, new)
+            if differences:
+                result[path] = differences
+        return result
+
+    def _update_heading(self):
+        changes = self.changes()
         files = len(changes)
         fields = sum(len(c) for c in changes.values())
-        label = Gtk.Label(xalign=0)
-        label.set_markup(heading or (
+        self.heading.set_markup(self.heading_text or (
             f"<b>{fields:,} change{'s' if fields != 1 else ''} to "
-            f"{files:,} file{'s' if files != 1 else ''}</b>\n<small>"
-            "Check these before they are written to your music files."
-            "</small>"))
-        box.pack_start(label, False, False, 0)
-
-        # file, field, old, new, is-file-row
-        store = Gtk.TreeStore(str, str, str, str)
-        for path, differences in changes.items():
-            parent_row = store.append(
-                None, [os.path.basename(path), "", "", ""])
-            for field, (old, new) in differences.items():
-                store.append(parent_row, [
-                    "", tags.field_name(field),
-                    old or "(empty)", new or "(removed)"])
-        view = Gtk.TreeView(model=store)
-        view.set_enable_search(False)
-        for title, column_index in (("File", 0), ("Field", 1),
-                                    ("Was", 2), ("Will be", 3)):
-            renderer = Gtk.CellRendererText()
-            column = Gtk.TreeViewColumn(title, renderer, text=column_index)
-            column.set_resizable(True)
-            if column_index == 0:
-                # File names are on their own rows, so this column can
-                # stay narrow; long names are shortened with '…'.
-                renderer.set_property("ellipsize",
-                                      Pango.EllipsizeMode.MIDDLE)
-                column.set_sizing(Gtk.TreeViewColumnSizing.FIXED)
-                column.set_fixed_width(230)
-            elif column_index >= 2:
-                renderer.set_property("ellipsize", Pango.EllipsizeMode.END)
-                column.set_expand(True)
-            if column_index == 3:
-                renderer.set_property("weight", Pango.Weight.BOLD)
-            view.append_column(column)
-        view.expand_all()
-        scroller = Gtk.ScrolledWindow(shadow_type=Gtk.ShadowType.IN)
-        scroller.add(view)
-        box.pack_start(scroller, True, True, 0)
-        self.show_all()
+            f"{files:,} file{'s' if files != 1 else ''}</b> – check them "
+            f"before they are written to your music files."))
+        ok = self.get_widget_for_response(Gtk.ResponseType.OK)
+        if ok is not None:
+            ok.set_sensitive(bool(changes))
 
 
 def _escape(text):

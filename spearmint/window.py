@@ -1110,11 +1110,12 @@ class MainWindow(Gtk.ApplicationWindow):
                                  "Your tags already match this release.",
                                  parent=dialog, kind=Gtk.MessageType.INFO)
                 continue
-            review = ReviewDialog(dialog, changes)
+            review = ReviewDialog(dialog, changes, originals=dict(files))
             confirmed = review.run() == Gtk.ResponseType.OK
+            corrected = review.changes()
             review.destroy()
-            if confirmed:
-                chosen = (changes, dialog.cover)
+            if confirmed and corrected:
+                chosen = (corrected, dialog.cover)
                 break
         dialog.destroy()
         self.settings.save()
@@ -1159,9 +1160,10 @@ class MainWindow(Gtk.ApplicationWindow):
             return
         review = ReviewDialog(self, changes, action_label="_Use This Cover")
         confirmed = review.run() == Gtk.ResponseType.OK
+        corrected = review.changes()
         review.destroy()
-        if confirmed:
-            self._write_tag_changes(changes, data)
+        if confirmed and corrected:
+            self._write_tag_changes(corrected, data)
 
     def rename_selected_tracks(self):
         rows = self._selected_rows_on_page()
@@ -1256,11 +1258,13 @@ class MainWindow(Gtk.ApplicationWindow):
                                  "The tags are the same as before.",
                                  parent=editor, kind=Gtk.MessageType.INFO)
                 continue
-            review = ReviewDialog(editor, proposed)
+            review = ReviewDialog(editor, proposed,
+                                  originals=dict(originals))
             confirmed = review.run() == Gtk.ResponseType.OK
+            corrected = review.changes()
             review.destroy()
-            if confirmed:
-                changes = proposed
+            if confirmed and corrected:
+                changes = corrected
                 break
         editor.destroy()
         if changes:

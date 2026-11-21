@@ -157,8 +157,11 @@ class LookupDialog(Gtk.Dialog):
             side, "Use the _original release date", "mb_original_year")
         self.only_empty_check = self._setting_check(
             side, "Only fill in _empty fields", "mb_only_empty")
+        self.plain_check = self._setting_check(
+            side, "Use _plain apostrophes and quotes", "mb_plain_punctuation")
         for check in (self.embed_check, self.folder_check,
-                      self.original_year_check, self.only_empty_check):
+                      self.original_year_check, self.only_empty_check,
+                      self.plain_check):
             check.connect("toggled", lambda *_: self._update_ready())
         self.link = Gtk.LinkButton.new_with_label(
             musicbrainz.RELEASE_PAGE, "View on MusicBrainz")

@@ -72,7 +72,9 @@ Working now:
     track, labels and disc.
 
   Each extra field can be switched off in *Edit → Preferences → Tags &
-  Covers*, and there is an "only fill in empty fields" option. Tags are
+  Covers*, and there is an "only fill in empty fields" option. Curly
+  apostrophes and quotes from MusicBrainz (’ “ ”) are made plain (' ")
+  unless you switch that off. Tags are
   stored under the standard names MusicBrainz Picard uses, which other
   players and taggers (Puddletag included) understand. Your genres and
   comments are left alone.
@@ -80,6 +82,12 @@ Working now:
   or *Set Cover from File…* to use an image of your own. Covers can be
   embedded in the files and/or saved as `folder.jpg` in the album folder
   (see *Edit → Preferences → Tags & Covers*).
+- **Review before writing**: tag edits, MusicBrainz look-ups and new covers
+  are all shown first in a table with a row per track and a column per
+  field. Double-click any value (or press F2) to correct it. To change a
+  whole column, click its heading to select every track (or Ctrl/Shift+
+  click to select some), then double-click any value in that column and
+  what you type is used for all of them.
 - **Notifications** (optional, in *Edit → Preferences → Playback*): a
   pop-up with the title, artist and cover when a new track starts while
   Spearmint is in the background.

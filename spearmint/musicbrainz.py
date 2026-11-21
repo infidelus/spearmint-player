@@ -357,6 +357,20 @@ def match_tracks(files, release):
     return result
 
 
+# Typographic characters MusicBrainz likes, and their plain keyboard forms.
+# (Dashes such as the one in "Lennon–McCartney" are left alone.)
+PLAIN_PUNCTUATION = str.maketrans({
+    "\u2019": "'", "\u2018": "'", "\u201b": "'", "\u2032": "'",
+    "\u201c": '"', "\u201d": '"', "\u201f": '"', "\u2033": '"',
+    "\u2010": "-", "\u2011": "-", "\u2026": "...",
+})
+
+
+def plain_punctuation(text):
+    """Curly apostrophes and quotes made straight, and so on."""
+    return text.translate(PLAIN_PUNCTUATION)
+
+
 def track_values(release, track, disc, tracks_on_disc, settings=None):
     """Every field a release gives one track, as {field: text}. Several
     values are joined with '; '."""
@@ -411,6 +425,9 @@ def track_values(release, track, disc, tracks_on_disc, settings=None):
     }
     for field, names in (track.get("credits") or {}).items():
         values[field] = join(names)
+    if get("mb_plain_punctuation", True):
+        values = {field: plain_punctuation(value)
+                  for field, value in values.items()}
     return values
 
 

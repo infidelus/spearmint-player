@@ -175,6 +175,9 @@ class PreferencesDialog(Gtk.Dialog):
         covers.pack_start(self._check(
             "Only fill in fields that are _empty", "mb_only_empty"),
             False, False, 0)
+        covers.pack_start(self._check(
+            "Use _plain apostrophes and quotes (' and \" rather than ’ and "
+            "“ ”)", "mb_plain_punctuation"), False, False, 0)
         covers.pack_start(self._mb_fields(), True, True, 0)
 
         self.view.get_selection().connect(

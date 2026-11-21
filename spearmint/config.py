@@ -50,6 +50,7 @@ DEFAULTS = {
     "cover_size": 1200,
     "mb_original_year": True,
     "mb_only_empty": False,
+    "mb_plain_punctuation": True,
     "mb_album_disambiguation": True,
     "mb_fields_off": None,       # None means the defaults in extratags.py
 }
