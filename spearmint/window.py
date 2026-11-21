@@ -1497,12 +1497,13 @@ class MainWindow(Gtk.ApplicationWindow):
         self._schedule_queue_save()
 
     def _notify_track(self):
-        """Pop up a desktop notification for the new track, if wanted."""
+        """Pop up a desktop notification for the new track, if wanted.
+        Nothing is shown while Spearmint is the window you are using, as
+        you can already see what is playing."""
         track = self.current_track
         if not track or not self.settings.get("notify_track_change"):
             return
-        if self.settings.get("notify_only_in_background") and \
-                self.is_active():
+        if self.is_active():
             return
         details = " — ".join(part for part in
                              (track.get("artist"), track.get("album"))

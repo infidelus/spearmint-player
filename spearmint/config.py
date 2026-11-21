@@ -35,7 +35,6 @@ DEFAULTS = {
     "hidden_columns": ["genre", "bitrate"],
     "column_widths": {},
     "notify_track_change": False,
-    "notify_only_in_background": False,
 }
 
 

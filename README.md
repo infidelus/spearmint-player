@@ -35,8 +35,8 @@ Working now:
 - **Cover art**: shows the embedded cover, or a `cover.jpg` / `folder.jpg`
   in the album folder.
 - **Notifications** (optional, in *Edit → Preferences → Playback*): a
-  pop-up with the title, artist and cover when a new track starts, either
-  always or only while Spearmint is in the background.
+  pop-up with the title, artist and cover when a new track starts while
+  Spearmint is in the background.
 - **Desktop integration**: the Cinnamon sound applet shows what is playing
   (with the cover) and has play/pause/next/previous buttons, and your
   keyboard's media keys work.
