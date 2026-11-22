@@ -189,7 +189,8 @@ class PreferencesDialog(Gtk.Dialog):
                  "without any (they are only saved if you choose)",
                  "lyrics_auto_find"),
                 ("Keep the _time stamps when saving synced lyrics in the "
-                 "file (some players show them as text)",
+                 "file, so Spearmint can follow them (players that do not "
+                 "support synced lyrics show them as text)",
                  "lyrics_embed_synced"),
                 ("Also save synced lyrics as a ._lrc file next to the track",
                  "lyrics_save_lrc"),

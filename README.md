@@ -94,6 +94,10 @@ Working now:
   tracks or a whole album on [LRCLIB](https://lrclib.net), a free lyrics
   database, and lists them for review before saving them in the files.
   Tracks that already have lyrics are skipped unless you say otherwise.
+  Time-synced lyrics are saved with their time stamps so Spearmint can
+  follow them; if you use other players that show the time stamps as
+  text, switch this off in *Edit → Preferences → Tags & Covers* (or save
+  them as `.lrc` files instead).
   Lyrics can be corrected in *Edit Tags* on the Lyrics tab.
 - **Now Playing**: a page with a large cover, the song details and its
   lyrics. Time-synced lyrics highlight the line being sung and scroll with

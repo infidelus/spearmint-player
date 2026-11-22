@@ -20,7 +20,12 @@ SETTINGS_FILE = os.path.join(CONFIG_DIR, "settings.json")
 DATABASE_FILE = os.path.join(DATA_DIR, "library.db")
 QUEUE_FILE = os.path.join(DATA_DIR, "queue.json")
 
+# Raised when a change to the defaults should also reach settings that were
+# saved before it (see Settings._upgrade).
+SETTINGS_VERSION = 2
+
 DEFAULTS = {
+    "settings_version": SETTINGS_VERSION,
     "music_folders": [],
     "volume": 0.8,
     "muted": False,
@@ -51,7 +56,7 @@ DEFAULTS = {
     "mb_original_year": True,
     "mb_only_empty": False,
     "mb_plain_punctuation": True,
-    "lyrics_embed_synced": False,
+    "lyrics_embed_synced": True,
     "lyrics_save_lrc": False,
     "lyrics_only_missing": True,
     "lyrics_auto_find": True,
@@ -93,6 +98,15 @@ class Settings:
         stored = read_json(SETTINGS_FILE, {})
         if isinstance(stored, dict):
             self._values.update(stored)
+            self._upgrade(stored.get("settings_version", 1))
+
+    def _upgrade(self, version):
+        """Bring older saved settings up to date with new defaults."""
+        if version < 2:
+            # Synced lyrics keep their time stamps in the file by default,
+            # so Spearmint can follow them after they are saved.
+            self._values["lyrics_embed_synced"] = True
+        self._values["settings_version"] = SETTINGS_VERSION
 
     def get(self, key):
         return self._values.get(key, DEFAULTS.get(key))
