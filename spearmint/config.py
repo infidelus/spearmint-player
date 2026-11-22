@@ -51,6 +51,10 @@ DEFAULTS = {
     "mb_original_year": True,
     "mb_only_empty": False,
     "mb_plain_punctuation": True,
+    "lyrics_embed_synced": False,
+    "lyrics_save_lrc": False,
+    "lyrics_only_missing": True,
+    "lyrics_auto_find": True,
     "mb_album_disambiguation": True,
     "mb_fields_off": None,       # None means the defaults in extratags.py
 }

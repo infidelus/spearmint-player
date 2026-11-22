@@ -16,6 +16,7 @@ methods to control playback.
 import contextlib
 import itertools
 import os
+import types
 import random
 import time
 
@@ -37,6 +38,10 @@ from spearmint.dialogs import (PreferencesDialog, ask_text,  # noqa: E402
 from spearmint.library import (UNKNOWN_ALBUM, Library,  # noqa: E402
                                Scanner)
 from spearmint.mpris import MprisService  # noqa: E402
+from spearmint.nowplaying import NowPlayingPage  # noqa: E402
+from spearmint import lyrics  # noqa: E402
+from spearmint.lookupdialog import run_in_background  # noqa: E402
+from spearmint.musicbrainz import plain_punctuation  # noqa: E402
 from spearmint.notifications import Notifier  # noqa: E402
 from spearmint.player import Player  # noqa: E402
 from spearmint.tageditor import ReviewDialog, TagEditorDialog  # noqa
@@ -49,6 +54,7 @@ from spearmint.widgets import (ALL_COLUMNS, COL_DURATION, COL_ICON, COL_PATH,  #
 
 # Kinds of row in the sidebar.
 SIDEBAR_LIBRARY, SIDEBAR_QUEUE, SIDEBAR_HEADER, SIDEBAR_PLAYLIST = range(4)
+SIDEBAR_NOW_PLAYING = 4
 
 THUMBNAIL_SIZE = 44        # cover in the player bar, in pixels
 COVER_POPOVER_SIZE = 500   # cover shown when the thumbnail is clicked
@@ -103,6 +109,9 @@ class MainWindow(Gtk.ApplicationWindow):
         self._last_position_save = time.monotonic()
 
         self._remove_old_cover_files()
+        self._lyrics_looked_up = None
+        self._lyrics_generation = 0
+        self._closed = False
         self._build_interface()
         self._restore_window_state()
 
@@ -129,6 +138,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self._update_library_page()
         self._update_status()
         GLib.timeout_add(500, self._tick)
+        GLib.timeout_add(150, self._follow_lyrics)
 
         if self.settings.get("music_folders"):
             GLib.idle_add(self.start_scan)
@@ -153,6 +163,11 @@ class MainWindow(Gtk.ApplicationWindow):
         self.stack.add_named(self._build_library_page(), "library")
         self.stack.add_named(self._build_queue_page(), "queue")
         self.stack.add_named(self._build_playlist_page(), "playlist")
+        self.now_playing = NowPlayingPage(types.SimpleNamespace(
+            find_lyrics=lambda: self._find_current_lyrics(),
+            save_lyrics=self._save_fetched_lyrics,
+            edit_lyrics=self._edit_current_lyrics))
+        self.stack.add_named(self.now_playing, "nowplaying")
         self.main_paned.pack2(self.stack, True, False)
 
         outer.pack_start(Gtk.Separator(), False, False, 0)
@@ -209,6 +224,9 @@ class MainWindow(Gtk.ApplicationWindow):
         self._menu_item(edit_menu, "Set _Cover from File…",
                         lambda: self._with_selection(
                             self.set_cover_from_file))
+        self._menu_item(edit_menu, "Find _Lyrics…",
+                        lambda: self._with_selection(self.find_lyrics),
+                        "<Control>l")
         edit_menu.append(Gtk.SeparatorMenuItem())
         self._menu_item(edit_menu, "_Preferences", self.show_preferences)
 
@@ -409,6 +427,9 @@ class MainWindow(Gtk.ApplicationWindow):
             None, ["folder-music-symbolic", "Library", SIDEBAR_LIBRARY, ""])
         self.sidebar_store.append(
             None, ["view-list-symbolic", "Play Queue", SIDEBAR_QUEUE, ""])
+        self.sidebar_store.append(
+            None, ["media-playback-start-symbolic", "Now Playing",
+                   SIDEBAR_NOW_PLAYING, ""])
         self.playlists_header = self.sidebar_store.append(
             None, ["", "Playlists", SIDEBAR_HEADER, ""])
 
@@ -677,6 +698,7 @@ class MainWindow(Gtk.ApplicationWindow):
         s.save()
 
     def _on_delete(self, *_args):
+        self._closed = True             # stops the timers
         self._save_window_state()
         self._save_queue()
         if self._scanner:
@@ -828,6 +850,9 @@ class MainWindow(Gtk.ApplicationWindow):
         self._add_menu_item(
             menu, "Set _Cover from File…",
             lambda: self.set_cover_from_file(self.library_list.all_rows()))
+        self._add_menu_item(
+            menu, "Find _Lyrics…",
+            lambda: self.find_lyrics(self.library_list.all_rows()))
         menu.show_all()
         menu.popup_at_pointer(event)
         return True
@@ -864,6 +889,9 @@ class MainWindow(Gtk.ApplicationWindow):
             self.stack.set_visible_child_name("library")
         elif kind == SIDEBAR_QUEUE:
             self.stack.set_visible_child_name("queue")
+        elif kind == SIDEBAR_NOW_PLAYING:
+            self.stack.set_visible_child_name("nowplaying")
+            self._maybe_find_lyrics()
         elif kind == SIDEBAR_PLAYLIST:
             self._open_playlist(name)
             self.stack.set_visible_child_name("playlist")
@@ -1061,6 +1089,8 @@ class MainWindow(Gtk.ApplicationWindow):
                             lambda: self.look_up(rows))
         self._add_menu_item(menu, "Set _Cover from File…",
                             lambda: self.set_cover_from_file(rows))
+        self._add_menu_item(menu, "Find _Lyrics…",
+                            lambda: self.find_lyrics(rows))
         self._add_menu_item(menu, "Open Containing _Folder",
                             lambda: self.open_folder(rows[0][COL_PATH]))
         if kind == "queue":
@@ -1284,6 +1314,10 @@ class MainWindow(Gtk.ApplicationWindow):
         written, failures = [], []
         for count, (path, differences) in enumerate(changes.items(), 1):
             try:
+                if "lrc_file" in differences:
+                    # Time-synced lyrics saved as a .lrc file
+                    lyrics.write_lrc_file(path, differences["lrc_file"][1])
+                    continue
                 if "folder_cover" in differences:
                     # A cover image saved in the album folder
                     tags.save_folder_cover(
@@ -1348,6 +1382,9 @@ class MainWindow(Gtk.ApplicationWindow):
         if self._current_playlist:
             self._open_playlist(self._current_playlist)
         self._schedule_queue_save()
+        if self.current_track:
+            self.now_playing.set_track(self.current_track,
+                                       self._cover_pixbuf)
 
     def _show_error(self, message, detail, parent=None,
                     kind=Gtk.MessageType.WARNING):
@@ -1357,6 +1394,170 @@ class MainWindow(Gtk.ApplicationWindow):
         dialog.format_secondary_text(detail)
         dialog.run()
         dialog.destroy()
+
+    # =====================================================================
+    # Lyrics
+    # =====================================================================
+
+    def _follow_lyrics(self):
+        """Keeps time-synced lyrics in step with the music."""
+        if self._closed:
+            return False
+        if self.playback_state == "playing" and \
+                self.stack.get_visible_child_name() == "nowplaying":
+            self.now_playing.follow(self.player.position())
+        return True
+
+    def _tidy_found(self, found):
+        if found and self.settings.get("mb_plain_punctuation"):
+            for key in ("plain", "synced"):
+                found[key] = plain_punctuation(found[key])
+        return found
+
+    def _maybe_find_lyrics(self):
+        """Look for lyrics automatically when the Now Playing page shows a
+        track that has none (they are only saved if you choose)."""
+        track = self.current_track
+        if (track and self.settings.get("lyrics_auto_find") and
+                self.stack.get_visible_child_name() == "nowplaying" and
+                not self.now_playing.file_has_lyrics and
+                self._lyrics_looked_up != track["path"]):
+            self._find_current_lyrics()
+
+    def _find_current_lyrics(self):
+        track = self.current_track
+        if not track:
+            return
+        self._lyrics_looked_up = track["path"]
+        self._lyrics_generation += 1
+        generation = self._lyrics_generation
+        self.now_playing.show_busy("Looking for lyrics online…")
+
+        def done(found, error):
+            if generation != self._lyrics_generation:
+                return                       # the track has changed since
+            if error:
+                self.now_playing.show_message(error)
+            else:
+                self.now_playing.show_fetched(self._tidy_found(found))
+
+        run_in_background(lambda: lyrics.find(
+            track.get("artist"), track.get("title"), track.get("album"),
+            track.get("duration")), done)
+
+    def _lyrics_changes(self, found_by_path):
+        """Changes for saving lyrics found online, following the settings:
+        {path: {"lyrics": (old, new)}}, plus .lrc files if wanted."""
+        changes = {}
+        for path, found in found_by_path.items():
+            if not found or not (found["plain"] or found["synced"]):
+                continue
+            synced = found["synced"]
+            if synced and self.settings.get("lyrics_embed_synced"):
+                text = synced
+            else:
+                text = found["plain"] or lyrics.to_plain(synced)
+            old = lyrics.read_embedded(path)
+            if text and text != old:
+                changes[path] = {"lyrics": (old, text)}
+            if synced and self.settings.get("lyrics_save_lrc"):
+                old_lrc = lyrics.read_lrc_file(path)
+                if synced != old_lrc:
+                    changes[lyrics.lrc_path(path)] = {
+                        "lrc_file": (old_lrc, synced)}
+        return changes
+
+    def _review_and_write(self, changes, originals=None):
+        review = ReviewDialog(self, changes, originals=originals)
+        confirmed = review.run() == Gtk.ResponseType.OK
+        corrected = review.changes()
+        review.destroy()
+        if confirmed and corrected:
+            self._write_tag_changes(corrected)
+
+    def _save_fetched_lyrics(self, found):
+        track = self.current_track
+        if not track or not found:
+            return
+        changes = self._lyrics_changes({track["path"]: found})
+        if not changes:
+            self.show_message("Those lyrics are already in the file.")
+            return
+        self._review_and_write(changes)
+
+    def _edit_current_lyrics(self):
+        if self.current_track:
+            self.edit_tags([track_to_row(self.current_track)])
+
+    def find_lyrics(self, rows):
+        """Find lyrics online for some tracks (an album, say), then review
+        and save them."""
+        tracks = list({row[COL_PATH]: row_to_track(row)
+                       for row in rows}.values())
+        skip_existing = self.settings.get("lyrics_only_missing") and \
+            len(tracks) > 1
+        progress = Gtk.Dialog(title="Finding Lyrics", transient_for=self,
+                              modal=True)
+        progress.add_button("_Cancel", Gtk.ResponseType.CANCEL)
+        box = progress.get_content_area()
+        box.set_border_width(12)
+        box.set_spacing(8)
+        label = Gtk.Label(xalign=0)
+        bar = Gtk.ProgressBar()
+        bar.set_size_request(380, -1)
+        box.pack_start(label, False, False, 0)
+        box.pack_start(bar, False, False, 0)
+        progress.show_all()
+        state = {"cancelled": False, "found": {}, "missing": 0,
+                 "skipped": 0, "error": None}
+        progress.connect("response", lambda *_: state.update(cancelled=True))
+
+        def update(index, title):
+            label.set_text(f"Looking for the lyrics of “{title}”… "
+                           f"({index + 1} of {len(tracks)})")
+            bar.set_fraction(index / max(len(tracks), 1))
+            return False
+
+        def work():
+            for index, track in enumerate(tracks):
+                if state["cancelled"]:
+                    break
+                GLib.idle_add(update, index, track["title"])
+                if skip_existing and lyrics.read_embedded(track["path"]):
+                    state["skipped"] += 1
+                    continue
+                try:
+                    found = lyrics.find(track["artist"], track["title"],
+                                        track["album"], track["duration"])
+                except lyrics.LyricsError as error:
+                    state["error"] = str(error)
+                    break
+                if found and (found["plain"] or found["synced"]):
+                    state["found"][track["path"]] = self._tidy_found(found)
+                else:
+                    state["missing"] += 1
+            return state
+
+        def done(_result, error):
+            progress.destroy()
+            if state["cancelled"] and not state["found"]:
+                return
+            if state["error"] or error:
+                self._show_error("Could not finish finding lyrics",
+                                 state["error"] or error)
+            summary = [f"Found lyrics for {len(state['found']):,} of "
+                       f"{len(tracks):,} track"
+                       f"{'s' if len(tracks) != 1 else ''}"]
+            if state["skipped"]:
+                summary.append(f"{state['skipped']:,} already had lyrics")
+            if state["missing"]:
+                summary.append(f"{state['missing']:,} not found")
+            self.show_message(", ".join(summary) + ".", seconds=10)
+            changes = self._lyrics_changes(state["found"])
+            if changes:
+                self._review_and_write(changes)
+
+        run_in_background(work, done)
 
     def open_folder(self, path):
         uri = Gio.File.new_for_path(os.path.dirname(path)).get_uri()
@@ -1532,6 +1733,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self._queue_save_timeout = 0
         self._show_now_playing()
         self._show_cover()
+        self.now_playing.set_track(self.current_track, self._cover_pixbuf)
 
     # =====================================================================
     # Choosing what plays next
@@ -1825,6 +2027,9 @@ class MainWindow(Gtk.ApplicationWindow):
     def _on_track_changed(self):
         self._show_now_playing()
         self._show_cover()
+        self._lyrics_looked_up = None
+        self.now_playing.set_track(self.current_track, self._cover_pixbuf)
+        self._maybe_find_lyrics()
         self._mark_playing_rows()
         self.mpris.notify("Metadata", "CanSeek")
         self._notify_track()
@@ -1877,6 +2082,8 @@ class MainWindow(Gtk.ApplicationWindow):
     def _set_cover(self, pixbuf):
         """Show a cover in the player bar (or a music note if none)."""
         self._cover_pixbuf = pixbuf
+        if hasattr(self, "now_playing"):
+            self.now_playing.set_cover(pixbuf)
         if pixbuf is None:
             self.cover_thumbnail.set_from_icon_name(
                 "audio-x-generic-symbolic", Gtk.IconSize.DND)
@@ -1985,6 +2192,8 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def _tick(self):
         """Runs twice a second to move the seek bar along."""
+        if self._closed:
+            return False
         if self.playback_state == "stopped":
             if not self._dragging_seek:
                 self.seek_scale.set_range(0, 1)

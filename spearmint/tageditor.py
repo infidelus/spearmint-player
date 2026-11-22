@@ -119,6 +119,21 @@ class TagEditorDialog(Gtk.Dialog):
             self._add_row(grid, row, field, self._entry(field))
             row += 1
 
+        # Lyrics, on a tab of their own
+        lyrics_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL,
+                              spacing=6)
+        lyrics_page.set_border_width(12)
+        notebook.append_page(lyrics_page, Gtk.Label(label="Lyrics"))
+        lyrics_area = TextArea()
+        self._setup_entry("lyrics", lyrics_area)
+        lyrics_page.pack_start(lyrics_area, True, True, 0)
+        note = Gtk.Label(
+            label="Time-synced lyrics have a time at the start of each "
+                  "line, e.g. “[00:12.85] Here come old flat top”.",
+            xalign=0, wrap=True)
+        note.get_style_context().add_class("dim-label")
+        lyrics_page.pack_start(note, False, False, 0)
+
         from spearmint.extratags import GROUPS, MULTI_VALUED
         for title, fields in GROUPS:
             page = self._page(notebook, title)
@@ -247,6 +262,63 @@ class TagEditorDialog(Gtk.Dialog):
         return result
 
 
+class TextArea(Gtk.Box):
+    """A scrolling, multi-line text box that can stand in for a Gtk.Entry
+    in the tag editor (for lyrics)."""
+
+    def __init__(self):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.hint = Gtk.Label(xalign=0)
+        self.hint.get_style_context().add_class("dim-label")
+        self.pack_start(self.hint, False, False, 0)
+        self.view = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD)
+        self.view.set_left_margin(6)
+        self.view.set_right_margin(6)
+        scroller = Gtk.ScrolledWindow(shadow_type=Gtk.ShadowType.IN)
+        scroller.set_size_request(-1, 260)
+        scroller.add(self.view)
+        self.pack_start(scroller, True, True, 0)
+        self.set_hexpand(True)
+        self.set_vexpand(True)
+        self.show_all()
+        self.hint.set_no_show_all(True)
+        self.hint.hide()
+
+    def get_text(self):
+        buffer = self.view.get_buffer()
+        return buffer.get_text(buffer.get_start_iter(),
+                               buffer.get_end_iter(), False)
+
+    def set_text(self, text):
+        self.view.get_buffer().set_text(text or "")
+
+    def set_placeholder_text(self, text):
+        self.hint.set_text(text.strip("()").capitalize() + ".")
+        self.hint.show()
+
+    def connect(self, signal, callback, *args):
+        if signal == "changed":
+            return self.view.get_buffer().connect(
+                "changed", lambda _buffer: callback(self, *args))
+        return super().connect(signal, callback, *args)
+
+    def grab_focus(self):
+        self.view.grab_focus()
+
+
+def summarise_lyrics(text):
+    """A one-line summary of some lyrics, for the review table."""
+    from spearmint import lyrics
+    if not text:
+        return ""
+    synced = lyrics.is_synced(text)
+    lines = [line for line in lyrics.to_plain(text).splitlines()
+             if line.strip()]
+    first = lines[0] if lines else ""
+    kind = "synced lyrics" if synced else "lyrics"
+    return f"{len(lines)} lines of {kind}: {first}…"
+
+
 class ReviewDialog(Gtk.Dialog):
     """Shows every change before anything is written, as a table with a row
     per file and a column per field, and lets you correct any value.
@@ -262,7 +334,8 @@ class ReviewDialog(Gtk.Dialog):
     the final set, including your corrections.
     """
 
-    NOT_EDITABLE = ("cover", "folder_cover")
+    NOT_EDITABLE = ("cover", "folder_cover", "lyrics", "lrc_file")
+    SUMMARISED = ("lyrics", "lrc_file")
 
     def __init__(self, parent, changes, action_label="_Write Tags",
                  heading=None, originals=None):
@@ -316,6 +389,10 @@ class ReviewDialog(Gtk.Dialog):
                     has_value = old is not None
                     old = new = old or ""
                 editable = has_value and field not in self.NOT_EDITABLE
+                if field in self.SUMMARISED:
+                    old, new = summarise_lyrics(old), summarise_lyrics(new)
+                    if old == new and field in differences:
+                        new += " (changed)"
                 row += [new, old, self._weight(old, new), editable]
             self.store.append(row)
 

@@ -90,6 +90,15 @@ Working now:
   whole column, click its heading to select every track (or Ctrl/Shift+
   click to select some), then double-click any value in that column and
   what you type is used for all of them.
+- **Lyrics**: *Find Lyrics…* (Ctrl+L) looks up lyrics for the selected
+  tracks or a whole album on [LRCLIB](https://lrclib.net), a free lyrics
+  database, and lists them for review before saving them in the files.
+  Tracks that already have lyrics are skipped unless you say otherwise.
+  Lyrics can be corrected in *Edit Tags* on the Lyrics tab.
+- **Now Playing**: a page with a large cover, the song details and its
+  lyrics. Time-synced lyrics highlight the line being sung and scroll with
+  the music. If the track has no lyrics, Spearmint looks for them and
+  shows them straight away, with a button to save them to the file.
 - **Notifications** (optional, in *Edit → Preferences → Playback*): a
   pop-up with the title, artist and cover when a new track starts while
   Spearmint is in the background.
@@ -99,7 +108,6 @@ Working now:
 
 Planned:
 
-- Fetching and embedding lyrics
 - Optionally offering to tag new albums that arrive without tags, and
   fetch their artwork
 - An option to minimise to the system tray
@@ -156,6 +164,7 @@ You can add more folders in *Edit → Preferences*.
 | Alt+Enter | Edit the tags of the selected tracks |
 | F2 | Rename the selected tracks' files from a pattern |
 | Ctrl+M | Look up the selected tracks on MusicBrainz |
+| Ctrl+L | Find lyrics for the selected tracks |
 | Ctrl+N | New playlist |
 | Ctrl+S | Save the queue as a playlist |
 | Delete | Remove the selected tracks from the queue or playlist |
@@ -191,6 +200,8 @@ it is rebuilt on the next scan.
 | `spearmint/musicbrainz.py` | Talking to MusicBrainz and the Cover Art Archive |
 | `spearmint/lookupdialog.py` | The Look Up on MusicBrainz window |
 | `spearmint/extratags.py` | The extra MusicBrainz fields and how each format stores them |
+| `spearmint/lyrics.py` | Finding lyrics (LRCLIB), synced lyrics and storing them |
+| `spearmint/nowplaying.py` | The Now Playing page |
 | `spearmint/library.py` | The library database and folder scanner |
 | `spearmint/tags.py` | Reading and writing tags and cover art, using Mutagen |
 | `spearmint/playlists.py` | Loading and saving playlists |

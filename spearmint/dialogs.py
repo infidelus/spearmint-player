@@ -177,8 +177,25 @@ class PreferencesDialog(Gtk.Dialog):
             False, False, 0)
         covers.pack_start(self._check(
             "Use _plain apostrophes and quotes (' and \" rather than ’ and "
-            "“ ”)", "mb_plain_punctuation"), False, False, 0)
+            "“ ”), for lyrics too", "mb_plain_punctuation"), False, False, 0)
         covers.pack_start(self._mb_fields(), True, True, 0)
+
+        heading = Gtk.Label(xalign=0)
+        heading.set_markup("<b>Lyrics</b>")
+        heading.set_margin_top(12)
+        covers.pack_start(heading, False, False, 0)
+        for label, key in (
+                ("Look for lyrics _online when Now Playing shows a track "
+                 "without any (they are only saved if you choose)",
+                 "lyrics_auto_find"),
+                ("Keep the _time stamps when saving synced lyrics in the "
+                 "file (some players show them as text)",
+                 "lyrics_embed_synced"),
+                ("Also save synced lyrics as a ._lrc file next to the track",
+                 "lyrics_save_lrc"),
+                ("When finding lyrics for several tracks, _skip tracks "
+                 "that already have them", "lyrics_only_missing")):
+            covers.pack_start(self._check(label, key), False, False, 0)
 
         self.view.get_selection().connect(
             "changed", lambda *_: self._update_buttons())

@@ -17,7 +17,7 @@ import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import GdkPixbuf, GLib, Gtk, Pango  # noqa: E402
 
-from spearmint import musicbrainz, tags  # noqa: E402
+from spearmint import lyrics, musicbrainz, tags  # noqa: E402
 from spearmint.widgets import format_time, pixbuf_from_bytes  # noqa: E402
 
 COVER_PREVIEW = 220
@@ -29,6 +29,8 @@ def run_in_background(work, done):
         try:
             result, error = work(), None
         except musicbrainz.MusicBrainzError as problem:
+            result, error = None, str(problem)
+        except lyrics.LyricsError as problem:
             result, error = None, str(problem)
         except Exception as problem:            # never fail silently
             result, error = None, f"Something went wrong: {problem}"

@@ -315,7 +315,8 @@ FIELD_NAMES = {
     "tracktotal": "Total tracks", "discnumber": "Disc",
     "disctotal": "Total discs", "genre": "Genre", "composer": "Composer",
     "comment": "Comment", "cover": "Cover art",
-    "folder_cover": "Folder image",
+    "folder_cover": "Folder image", "lyrics": "Lyrics",
+    "lrc_file": "Synced lyrics file",
 }
 
 
@@ -432,7 +433,11 @@ def _editable_from(audio):
     kind = _tag_kind(tags)
     if kind:
         from spearmint.extratags import read_extra
+        from spearmint.lyrics import read_from_tags
         values.update(read_extra(tags, kind))
+        values["lyrics"] = read_from_tags(tags)
+    else:
+        values["lyrics"] = ""
     return values
 
 
@@ -480,13 +485,21 @@ def write_tags(path, changes):
 
     from spearmint.extratags import EXTRA_FIELDS, write_extra
     extra = {k: v for k, v in changes.items() if k in EXTRA_FIELDS}
-    changes = {k: v for k, v in changes.items() if k not in EXTRA_FIELDS}
+    new_lyrics = changes.get("lyrics")
+    changes = {k: v for k, v in changes.items()
+               if k not in EXTRA_FIELDS and k != "lyrics"}
     merged = _editable_from(audio)
     merged.update(changes)
     tags = audio.tags
     save_options = {}
     if extra and _tag_kind(tags):
         write_extra(tags, _tag_kind(tags), extra)
+    if new_lyrics is not None:
+        from spearmint.lyrics import write_to_tags
+        try:
+            write_to_tags(tags, new_lyrics)
+        except ValueError as error:
+            raise TagError(str(error)) from error
 
     if isinstance(tags, ID3):
         _write_id3(tags, changes, merged)
