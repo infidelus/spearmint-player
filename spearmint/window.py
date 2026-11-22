@@ -248,6 +248,9 @@ class MainWindow(Gtk.ApplicationWindow):
         self._menu_item(edit_menu, "_Preferences", self.show_preferences)
 
         view_menu = top("_View")
+        self._menu_item(view_menu, "Show _Playing Track",
+                        self.show_playing_track, "<Control>j")
+        view_menu.append(Gtk.SeparatorMenuItem())
         self._menu_item(view_menu, "_Reset Layout", self.reset_layout)
 
         play_menu = top("_Playback")
@@ -353,7 +356,14 @@ class MainWindow(Gtk.ApplicationWindow):
         self.now_playing_label.set_width_chars(28)
         self.now_playing_label.set_max_width_chars(28)
         self.now_playing_label.set_valign(Gtk.Align.CENTER)
-        add_widget(self.now_playing_label, margin_start=4)
+        # Clicking the title shows the playing track in the list.
+        title_box = Gtk.EventBox()
+        title_box.add(self.now_playing_label)
+        title_box.connect("button-press-event",
+                          lambda *_: self.show_playing_track())
+        title_box.connect("realize", lambda box: box.get_window().set_cursor(
+            Gdk.Cursor.new_from_name(box.get_display(), "pointer")))
+        add_widget(title_box, margin_start=4)
         toolbar.insert(Gtk.SeparatorToolItem(draw=False), -1)
 
         tool_button("media-skip-backward-symbolic", "Previous track",
@@ -1078,12 +1088,14 @@ class MainWindow(Gtk.ApplicationWindow):
             self.stack.set_visible_child_name("library")
         elif kind == SIDEBAR_QUEUE:
             self.stack.set_visible_child_name("queue")
+            self._reveal_playing_soon(self.queue_list)
         elif kind == SIDEBAR_NOW_PLAYING:
             self.stack.set_visible_child_name("nowplaying")
             self._maybe_find_lyrics()
         elif kind == SIDEBAR_PLAYLIST:
             self._open_playlist(name)
             self.stack.set_visible_child_name("playlist")
+            self._reveal_playing_soon(self.playlist_list)
         self._update_status()
 
     def _on_sidebar_activated(self, view, path, _column):
@@ -2383,12 +2395,20 @@ class MainWindow(Gtk.ApplicationWindow):
         return False
 
     def _on_track_changed(self):
+        # Which lists were showing the track that was playing? Those
+        # follow on to the new one; a list you have scrolled elsewhere in
+        # is left where it is.
+        following = [track_list for track_list in self._track_lists()
+                     if track_list.row_on_screen(
+                         self._playing_path_in(track_list))]
         self._show_now_playing()
         self._show_cover()
         self._lyrics_looked_up = None
         self.now_playing.set_track(self.current_track, self._cover_pixbuf)
         self._maybe_find_lyrics()
         self._mark_playing_rows()
+        for track_list in following:
+            track_list.reveal(self._playing_path_in(track_list))
         self.mpris.notify("Metadata", "CanSeek")
         self._notify_track()
         self._update_tray()
@@ -2426,7 +2446,8 @@ class MainWindow(Gtk.ApplicationWindow):
             f"<b>{title}</b>\n<small>{GLib.markup_escape_text(details)}"
             f"</small>")
         self.now_playing_label.set_tooltip_text(
-            f"{track['title']}\n{details}")
+            f"{track['title']}\n{details}\n\nClick to show it in the list "
+            f"(Ctrl+J)")
         self.set_title(f"{track['title']} – {track.get('artist') or ''}"
                        .rstrip(" –"))
         self.duration_label.set_text(format_time(track.get("duration")))
@@ -2531,6 +2552,51 @@ class MainWindow(Gtk.ApplicationWindow):
                     row[COL_ICON] = icon
             marked[store] = (key, refs)
         self._marked = marked
+
+    def _track_lists(self):
+        return [self.queue_list, self.library_list, self.playlist_list]
+
+    def _playing_path_in(self, track_list):
+        """Where the playing track is in a list (or None)."""
+        store = track_list.store
+        marked = self._marked.get(store) if store is not None else None
+        if not marked:
+            return None
+        for ref in marked[1]:
+            if ref.valid():
+                return ref.get_path()
+        return None
+
+    def _reveal_playing_soon(self, track_list, select=False):
+        """Bring the playing track into view once a page has been shown.
+        GTK lays a list out again when it is shown, and that resets its
+        scroll position, so wait until it is on screen and laid out, then
+        scroll (and once more a moment later, in case of a late reset)."""
+        tries = {"left": 30}
+
+        def attempt():
+            view = track_list.view
+            if not (view.get_mapped() and view.get_visible_range()):
+                tries["left"] -= 1
+                return tries["left"] > 0          # try again shortly
+            track_list.reveal(self._playing_path_in(track_list), select)
+            GLib.timeout_add(250, lambda: (track_list.reveal(
+                self._playing_path_in(track_list)), False)[1])
+            return False
+
+        GLib.timeout_add(50, attempt)
+
+    def show_playing_track(self):
+        """Scroll to the playing track and select it, in the list being
+        looked at if it is there, otherwise in the play queue."""
+        if not self.current_track:
+            self.show_message("Nothing is playing.")
+            return
+        track_list = self._list_on_page()
+        if track_list is None or self._playing_path_in(track_list) is None:
+            self._show_sidebar_kind(SIDEBAR_QUEUE)
+            track_list = self.queue_list
+        self._reveal_playing_soon(track_list, select=True)
 
     def _rows_matching(self, store, column, key):
         if key is None:

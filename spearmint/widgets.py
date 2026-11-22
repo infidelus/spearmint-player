@@ -384,6 +384,44 @@ class TrackList(Gtk.ScrolledWindow):
         for track_list in TrackList.instances:
             track_list.columns[key].set_visible(key not in hidden)
 
+    def row_on_screen(self, path):
+        """True if a row is in the part of the list that can be seen."""
+        if path is None or self.store is None:
+            return False
+        # GTK gives (first row, last row) on screen, or nothing for an
+        # empty list.
+        visible = self.view.get_visible_range()
+        if not visible or visible[-1] is None or \
+                not isinstance(visible[-1], Gtk.TreePath):
+            return False
+        start, end = visible[-2], visible[-1]
+        index = path.get_indices()[0]
+        return start.get_indices()[0] <= index <= end.get_indices()[0]
+
+    def reveal(self, path, select=False):
+        """Scroll so a row can be seen (a third of the way down, so the
+        tracks after it show too), unless it already can."""
+        if path is None:
+            return
+        if not self.row_on_screen(path):
+            self._scroll_to(path)
+        if select:
+            selection = self.view.get_selection()
+            selection.unselect_all()
+            selection.select_path(path)
+            self.view.set_cursor(path, None, False)
+
+    def _scroll_to(self, path, fraction=0.3):
+        """Scroll so a row sits 'fraction' of the way down the list. (Done
+        by hand: GTK's own scroll_to_cell does nothing for these lists.)"""
+        area = self.view.get_background_area(path, None)
+        _x, top = self.view.convert_bin_window_to_tree_coords(0, area.y)
+        adjustment = self.get_vadjustment()
+        page = adjustment.get_page_size()
+        target = top - page * fraction
+        adjustment.set_value(max(adjustment.get_lower(), min(
+            target, adjustment.get_upper() - page)))
+
     def reset_columns(self):
         """Every column back to its first width and visibility."""
         from spearmint.config import DEFAULTS
@@ -463,6 +501,34 @@ def keep_columns_in_view(view, scroller):
         for column in columns:
             seen[column] = column.get_fixed_width()
         return False
+
+    def fit(*_args):
+        """If the columns are wider than the space (a narrow window, or the
+        queue's extra drag-handle column), let the column that fills the
+        space give up width first, down to 120 pixels, rather than cut off
+        the columns at the right."""
+        available = view.get_visible_rect().width
+        visible = [c for c in columns if c.get_visible()]
+        if available <= 1 or not visible:
+            return False
+        filler = visible[-1] if not visible[-1].get_title() else None
+        needed = sum(c.get_width() for c in visible if c is not filler) + \
+            (FILLER_WIDTH if filler else 0)
+        over = needed - available
+        for column in visible:
+            if over <= 0:
+                break
+            if expands.get(column) and column in base:
+                spare = column.get_fixed_width() - 120
+                if spare > 0:
+                    cut = min(spare, over)
+                    column.set_fixed_width(column.get_fixed_width() - cut)
+                    seen[column] = base[column] = column.get_fixed_width()
+                    over -= cut
+        return False
+
+    scroller.connect("size-allocate",
+                     lambda *_: GLib.timeout_add(50, fit) and None)
 
     def changed(*_args):
         # Wait until the drag has finished before tidying up.

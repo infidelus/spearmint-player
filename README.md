@@ -27,6 +27,10 @@ Working now:
   *Add to Queue*,
   shuffle and repeat (all tracks or the current track). The queue and your
   place in it are remembered between sessions.
+- **Following the playing track**: the queue and playlists scroll along so
+  the playing track stays in view (unless you have scrolled elsewhere to
+  look at something). *View → Show Playing Track* (Ctrl+J), or clicking the
+  track title in the player bar, jumps to it and selects it.
 - **Playlists**: create, rename and delete them, and add tracks from the
   right-click menu. They are saved as ordinary `.m3u8` files.
 - **Track list columns**: track number, title, artist, album, year, genre,
@@ -205,6 +209,7 @@ You can add more folders in *Edit → Preferences*.
 | Ctrl+U | Shuffle on/off |
 | Ctrl+E | Equaliser |
 | Ctrl+F | Search the library |
+| Ctrl+J | Show the playing track in the list |
 | Alt+Enter | Edit the tags of the selected tracks |
 | Alt+Up / Alt+Down | In the tag editor: previous / next track |
 | F2 | Rename the selected tracks' files from a pattern |
