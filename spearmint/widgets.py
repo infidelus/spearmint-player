@@ -384,6 +384,15 @@ class TrackList(Gtk.ScrolledWindow):
         for track_list in TrackList.instances:
             track_list.columns[key].set_visible(key not in hidden)
 
+    def reset_columns(self):
+        """Every column back to its first width and visibility."""
+        from spearmint.config import DEFAULTS
+        hidden = set(DEFAULTS["hidden_columns"])
+        for key, _heading, _text, _sort, width, _right in COLUMNS:
+            column = self.columns[key]
+            column.set_visible(key not in hidden)
+            column.set_fixed_width(width)
+
     def column_widths(self):
         """The widths to remember. For the column that fills the space
         (Title) that is the width it was given, not however far it happens

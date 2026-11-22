@@ -241,6 +241,9 @@ class MainWindow(Gtk.ApplicationWindow):
         edit_menu.append(Gtk.SeparatorMenuItem())
         self._menu_item(edit_menu, "_Preferences", self.show_preferences)
 
+        view_menu = top("_View")
+        self._menu_item(view_menu, "_Reset Layout", self.reset_layout)
+
         play_menu = top("_Playback")
         play_item = self._menu_item(play_menu, "_Play / Pause",
                                     self.play_pause)
@@ -577,7 +580,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.album_store = Gtk.ListStore(str, str, str, object)
         self.album_view, album_scroller = self._browser_list(
             self.album_store, "albums",
-            (("Album", 0, None, False), ("Artist", 1, 200, False),
+            (("Album", 0, None, False), ("Artist", 1, 160, False),
              ("Year", 2, 60, True)))
         self.album_artist_column = self.album_view.get_column(1)
         self.album_view.get_selection().connect(
@@ -615,6 +618,7 @@ class MainWindow(Gtk.ApplicationWindow):
         view.set_fixed_height_mode(True)
         saved = self.settings.get("browser_column_widths") or {}
         self._browser_columns = getattr(self, "_browser_columns", {})
+        self._browser_defaults = getattr(self, "_browser_defaults", {})
         for heading, index, width, numeric in columns:
             renderer = Gtk.CellRendererText()
             renderer.set_property("ellipsize", Pango.EllipsizeMode.END)
@@ -636,6 +640,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 column.set_sizing(Gtk.TreeViewColumnSizing.FIXED)
                 column.set_fixed_width(int(saved.get(key, width)))
                 self._browser_columns[key] = column
+                self._browser_defaults[key] = width
             view.append_column(column)
         filler = Gtk.TreeViewColumn("", Gtk.CellRendererText())
         filler.set_sizing(Gtk.TreeViewColumnSizing.FIXED)
@@ -839,6 +844,52 @@ class MainWindow(Gtk.ApplicationWindow):
             # Restored from the taskbar: Now Playing may need lyrics.
             GLib.idle_add(lambda: (self._maybe_find_lyrics(), False)[1])
         return False
+
+    def reset_layout(self):
+        """Put the window, panes and columns back as they first were."""
+        if not confirm(self, "Reset the layout?",
+                       "The window size, the dividers between the panes, "
+                       "and every column's width and visibility go back to "
+                       "how they were at first. Your music, playlists and "
+                       "settings are not touched.", "_Reset"):
+            return
+        from spearmint.config import DEFAULTS
+        s = self.settings
+        for key in ("window_width", "window_height", "window_maximised",
+                    "sidebar_width", "browser_height", "artist_list_width",
+                    "hidden_columns", "column_widths",
+                    "browser_column_widths"):
+            value = DEFAULTS[key]
+            s.set(key, list(value) if isinstance(value, list) else
+                  dict(value) if isinstance(value, dict) else value)
+        self.unmaximize()
+        self.resize(s.get("window_width"), s.get("window_height"))
+        # Centre the window on its screen.
+        display = self.get_display()
+        gdk_window = self.get_window()
+        monitor = display.get_monitor_at_window(gdk_window) \
+            if gdk_window else display.get_primary_monitor()
+        if monitor is not None:
+            area = monitor.get_workarea()
+            self.move(area.x + max(0, (area.width -
+                                       s.get("window_width")) // 2),
+                      area.y + max(0, (area.height -
+                                       s.get("window_height")) // 2))
+        # The dividers are set once the window has taken its new size, or
+        # GTK moves them in proportion to the resize.
+        def place_dividers():
+            self.main_paned.set_position(s.get("sidebar_width"))
+            self.browser_paned.set_position(s.get("browser_height"))
+            self.browser_hpaned.set_position(s.get("artist_list_width"))
+            return False
+        place_dividers()
+        GLib.timeout_add(300, place_dividers)
+        for track_list in TrackList.instances:
+            track_list.reset_columns()
+        for key, column in self._browser_columns.items():
+            column.set_fixed_width(self._browser_defaults[key])
+        s.save()
+        self.show_message("The layout has been reset.")
 
     def _on_key_press(self, _window, event):
         # Space plays or pauses, unless you are typing in a text box.
