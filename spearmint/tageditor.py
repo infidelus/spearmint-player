@@ -26,6 +26,10 @@ COMMON_GENRES = (
 )
 
 NUMBER_FIELDS = ("tracknumber", "tracktotal", "discnumber", "disctotal")
+
+# Extra answers the tag editor can give, besides OK and Cancel
+RESPONSE_PREVIOUS = 1
+RESPONSE_NEXT = 2
 MIXED_HINT = "(different values – leave blank to keep them)"
 
 
@@ -33,9 +37,13 @@ class TagEditorDialog(Gtk.Dialog):
     """Edit the tags of one or more files.
 
     'originals' is a list of (path, {field: value}) in display order.
+
+    'position' (index, total) adds Previous and Next buttons for moving
+    through a list one track at a time; the editor then answers
+    RESPONSE_PREVIOUS or RESPONSE_NEXT. 'tab' is the tab to start on.
     """
 
-    def __init__(self, parent, originals, genres=()):
+    def __init__(self, parent, originals, genres=(), position=None, tab=0):
         count = len(originals)
         title = "Edit Tags" if count == 1 else f"Edit Tags ({count} tracks)"
         super().__init__(title=title, transient_for=parent, modal=True)
@@ -66,11 +74,32 @@ class TagEditorDialog(Gtk.Dialog):
             heading.set_markup(
                 f"<b>Editing {count:,} tracks</b>\n<small>Fields you leave "
                 f"alone are not changed.</small>")
-        box.pack_start(heading, False, False, 0)
+        header = Gtk.Box(spacing=6)
+        header.pack_start(heading, True, True, 0)
+        self.position = position
+        if position:
+            index, total = position
+            self.previous_button = self._nav_button(
+                "go-up-symbolic", "Previous track (Alt+Up)",
+                RESPONSE_PREVIOUS, index > 0)
+            counter = Gtk.Label(label=f"Track {index + 1:,} of {total:,}")
+            counter.get_style_context().add_class("dim-label")
+            self.next_button = self._nav_button(
+                "go-down-symbolic", "Next track (Alt+Down)",
+                RESPONSE_NEXT, index < total - 1)
+            nav = Gtk.Box(spacing=0)
+            nav.get_style_context().add_class("linked")
+            nav.pack_start(self.previous_button, False, False, 0)
+            nav.pack_start(self.next_button, False, False, 0)
+            header.pack_end(nav, False, False, 0)
+            header.pack_end(counter, False, False, 6)
+            self.connect("key-press-event", self._on_key)
+        box.pack_start(header, False, False, 0)
 
         # The usual fields on the first tab, the extra ones (as filled in
         # by MusicBrainz) on the others.
         notebook = Gtk.Notebook()
+        self.notebook = notebook
         box.pack_start(notebook, True, True, 0)
         # Keep the cursor on the tab when switching, so a text box does not
         # take it and hide its "different values" hint.
@@ -162,12 +191,41 @@ class TagEditorDialog(Gtk.Dialog):
                 page.attach(note, 0, row, 2, 1)
 
         self.show_all()
+        if tab:
+            notebook.set_current_page(tab)
+            return
         # Start in the first field that has a single value: a text box
         # hides its "different values" hint while the cursor is in it.
         for field in tags.EDIT_FIELDS:
             if field not in self.mixed:
                 self.entries[field].grab_focus()
                 break
+
+    # ---- moving through a list ------------------------------------------
+
+    def _nav_button(self, icon, tooltip, response, enabled):
+        button = Gtk.Button.new_from_icon_name(icon, Gtk.IconSize.BUTTON)
+        button.set_tooltip_text(tooltip)
+        button.set_sensitive(enabled)
+        button.connect("clicked", lambda *_: self.response(response))
+        return button
+
+    def _on_key(self, _dialog, event):
+        from gi.repository import Gdk
+        if event.state & Gdk.ModifierType.MOD1_MASK:     # Alt
+            if event.keyval == Gdk.KEY_Up and \
+                    self.previous_button.get_sensitive():
+                self.response(RESPONSE_PREVIOUS)
+                return True
+            if event.keyval == Gdk.KEY_Down and \
+                    self.next_button.get_sensitive():
+                self.response(RESPONSE_NEXT)
+                return True
+        return False
+
+    @property
+    def current_tab(self):
+        return self.notebook.get_current_page()
 
     # ---- building -------------------------------------------------------
 

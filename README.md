@@ -41,7 +41,11 @@ Working now:
 - **Tag editing**: right-click tracks and choose *Edit Tags…* (or
   Alt+Enter). Besides the usual fields, tabs hold every field a
   MusicBrainz look-up can fill in (release details, track details,
-  credits and MusicBrainz IDs), so any of them can be corrected. Edit one track or many at once; with several selected,
+  credits and MusicBrainz IDs), so any of them can be corrected. When
+  editing one track, the arrow buttons at the top (or Alt+Up / Alt+Down)
+  move to the previous or next track in the list without closing the
+  editor; if you have changed anything, you are asked to review and save
+  it first. Edit one track or many at once; with several selected,
   fields that differ are only changed if you type in them, and *Number
   Tracks* numbers them 1, 2, 3… in order. Every change is listed for you
   to check before anything is written, and only the fields you change are
@@ -170,6 +174,7 @@ You can add more folders in *Edit → Preferences*.
 | Ctrl+E | Equaliser |
 | Ctrl+F | Search the library |
 | Alt+Enter | Edit the tags of the selected tracks |
+| Alt+Up / Alt+Down | In the tag editor: previous / next track |
 | F2 | Rename the selected tracks' files from a pattern |
 | Ctrl+M | Look up the selected tracks on MusicBrainz |
 | Ctrl+L | Find lyrics for the selected tracks |

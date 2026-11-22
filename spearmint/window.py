@@ -45,7 +45,9 @@ from spearmint.lookupdialog import run_in_background  # noqa: E402
 from spearmint.musicbrainz import plain_punctuation  # noqa: E402
 from spearmint.notifications import Notifier  # noqa: E402
 from spearmint.player import Player  # noqa: E402
-from spearmint.tageditor import ReviewDialog, TagEditorDialog  # noqa
+from spearmint.tageditor import (RESPONSE_NEXT,  # noqa: E402
+                                 RESPONSE_PREVIOUS, ReviewDialog,
+                                 TagEditorDialog)
 from spearmint.widgets import (ALL_COLUMNS, COL_DURATION, COL_ICON, COL_PATH,  # noqa
                                COL_PLAYED, COL_UID, ICON_PAUSED,
                                ICON_PLAYING, fill_store,
@@ -1084,7 +1086,7 @@ class MainWindow(Gtk.ApplicationWindow):
             exclude=self._current_playlist if kind == "playlist" else None)
         menu.append(Gtk.SeparatorMenuItem())
         self._add_menu_item(menu, "Edit _Tags…",
-                            lambda: self.edit_tags(rows))
+                            lambda: self.edit_tags(rows, track_list))
         self._add_menu_item(menu, "Re_name Files…",
                             lambda: self.rename_tracks(rows))
         self._add_menu_item(menu, "Look Up on _MusicBrainz…",
@@ -1106,16 +1108,19 @@ class MainWindow(Gtk.ApplicationWindow):
     # Editing tags
     # =====================================================================
 
-    def _selected_rows_on_page(self):
+    def _list_on_page(self):
         lists = {"library": self.library_list, "queue": self.queue_list,
                  "playlist": self.playlist_list}
-        track_list = lists.get(self.stack.get_visible_child_name())
+        return lists.get(self.stack.get_visible_child_name())
+
+    def _selected_rows_on_page(self):
+        track_list = self._list_on_page()
         return track_list.selected_rows() if track_list else []
 
     def edit_selected_tags(self):
         rows = self._selected_rows_on_page()
         if rows:
-            self.edit_tags(rows)
+            self.edit_tags(rows, self._list_on_page())
         else:
             self.show_message("Select the tracks you want to edit first.")
 
@@ -1261,26 +1266,64 @@ class MainWindow(Gtk.ApplicationWindow):
             self._open_playlist(self._current_playlist)
         self._schedule_queue_save()
 
-    def edit_tags(self, rows):
-        """Open the tag editor for some tracks, review, then write."""
-        paths = list(dict.fromkeys(row[COL_PATH] for row in rows))
-        originals, unreadable = [], []
-        for path in paths:
-            try:
-                originals.append((path, tags.read_editable(path)))
-            except tags.TagError as error:
-                unreadable.append(f"{os.path.basename(path)}: {error}")
-        if unreadable:
-            self._show_error("Some files cannot be edited",
-                             "\n".join(unreadable[:20]))
-        if not originals:
-            return
+    def edit_tags(self, rows, source=None):
+        """Open the tag editor for some tracks, review, then write.
 
-        editor = TagEditorDialog(self, originals, self.library.genres())
-        changes = None
+        When one track is edited from a list ('source'), the editor has
+        Previous and Next buttons for moving through that list."""
+        paths = list(dict.fromkeys(row[COL_PATH] for row in rows))
+        neighbours, index = None, 0
+        if len(paths) == 1 and source is not None:
+            neighbours = list(dict.fromkeys(
+                row[COL_PATH] for row in source.all_rows()))
+            if paths[0] in neighbours and len(neighbours) > 1:
+                index = neighbours.index(paths[0])
+            else:
+                neighbours = None
+
+        tab, place = 0, None
         while True:
-            if editor.run() != Gtk.ResponseType.OK:
-                break
+            if neighbours:
+                paths = [neighbours[index]]
+                self._highlight_track(source, paths[0])
+            originals, unreadable = [], []
+            for path in paths:
+                try:
+                    originals.append((path, tags.read_editable(path)))
+                except tags.TagError as error:
+                    unreadable.append(f"{os.path.basename(path)}: {error}")
+            if unreadable:
+                self._show_error("Some files cannot be edited",
+                                 "\n".join(unreadable[:20]))
+            if not originals:
+                return
+
+            editor = TagEditorDialog(
+                self, originals, self.library.genres(),
+                position=(index, len(neighbours)) if neighbours else None,
+                tab=tab)
+            if place:
+                editor.move(*place)
+            move = self._run_tag_editor(editor, originals)
+            tab, place = editor.current_tab, editor.get_position()
+            editor.destroy()
+            if move is None:
+                return
+            index += move
+
+    def _run_tag_editor(self, editor, originals):
+        """Run one tag editor until it is done. Returns -1 or +1 to move to
+        the previous or next track, or None when finished."""
+        while True:
+            response = editor.run()
+            if response == RESPONSE_PREVIOUS:
+                step = -1
+            elif response == RESPONSE_NEXT:
+                step = 1
+            elif response == Gtk.ResponseType.OK:
+                step = None
+            else:
+                return None                       # Cancel or closed
             problem = editor.validate()
             if problem:
                 self._show_error("Please check the numbers", problem,
@@ -1288,21 +1331,37 @@ class MainWindow(Gtk.ApplicationWindow):
                 continue
             proposed = editor.changes()
             if not proposed:
+                if step is not None:
+                    return step                   # nothing to save: move on
                 self._show_error("Nothing has changed",
                                  "The tags are the same as before.",
                                  parent=editor, kind=Gtk.MessageType.INFO)
                 continue
-            review = ReviewDialog(editor, proposed,
-                                  originals=dict(originals))
+            review = ReviewDialog(
+                editor, proposed, originals=dict(originals),
+                action_label="_Write Tags" if step is None
+                else "_Save and Continue")
             confirmed = review.run() == Gtk.ResponseType.OK
             corrected = review.changes()
             review.destroy()
-            if confirmed and corrected:
-                changes = corrected
-                break
-        editor.destroy()
-        if changes:
-            self._write_tag_changes(changes)
+            if not confirmed:
+                continue                          # back to the editor
+            if corrected:
+                self._write_tag_changes(corrected)
+            return step
+
+    def _highlight_track(self, track_list, path):
+        """Select a track in a list and scroll to it."""
+        store = track_list.store
+        if store is None:
+            return
+        for row in store:
+            if row[COL_PATH] == path:
+                selection = track_list.view.get_selection()
+                selection.unselect_all()
+                selection.select_path(row.path)
+                track_list.view.scroll_to_cell(row.path, None, True, 0.5, 0)
+                return
 
     def _write_tag_changes(self, changes, cover_data=None):
         # A file that is playing is stopped while it is rewritten, then
