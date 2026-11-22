@@ -22,7 +22,7 @@ QUEUE_FILE = os.path.join(DATA_DIR, "queue.json")
 
 # Raised when a change to the defaults should also reach settings that were
 # saved before it (see Settings._upgrade).
-SETTINGS_VERSION = 2
+SETTINGS_VERSION = 3
 
 DEFAULTS = {
     "settings_version": SETTINGS_VERSION,
@@ -39,6 +39,7 @@ DEFAULTS = {
     "artist_list_width": 300,
     "hidden_columns": ["genre", "bitrate"],
     "column_widths": {},
+    "browser_column_widths": {},
     "notify_track_change": False,
     "eq_enabled": False,
     "eq_preset": "Flat",
@@ -111,6 +112,13 @@ class Settings:
             # Synced lyrics keep their time stamps in the file by default,
             # so Spearmint can follow them after they are saved.
             self._values["lyrics_embed_synced"] = True
+        if version < 3:
+            # Until the track list had a filler column, the last column
+            # (Format) grew whenever another was made narrower, and that
+            # width was saved. Let it start again from its normal width.
+            widths = dict(self._values.get("column_widths") or {})
+            widths.pop("format", None)
+            self._values["column_widths"] = widths
         self._values["settings_version"] = SETTINGS_VERSION
 
     def get(self, key):

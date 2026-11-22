@@ -562,8 +562,10 @@ class MainWindow(Gtk.ApplicationWindow):
             orientation=Gtk.Orientation.HORIZONTAL)
         # Artist list: label, track count, key
         self.artist_store = Gtk.ListStore(str, str, object)
+        # heading, store column, width (None = fills the space), number?
         self.artist_view, artist_scroller = self._browser_list(
-            self.artist_store, (("Artist", 0, True), ("Tracks", 1, False)))
+            self.artist_store, "artists",
+            (("Artist", 0, None, False), ("Tracks", 1, 70, True)))
         self.artist_view.get_selection().connect(
             "changed", self._on_artist_selected)
         self.artist_view.connect("row-activated",
@@ -573,8 +575,9 @@ class MainWindow(Gtk.ApplicationWindow):
         # Album list: album, artist, year, key
         self.album_store = Gtk.ListStore(str, str, str, object)
         self.album_view, album_scroller = self._browser_list(
-            self.album_store,
-            (("Album", 0, True), ("Artist", 1, True), ("Year", 2, False)))
+            self.album_store, "albums",
+            (("Album", 0, None, False), ("Artist", 1, 200, False),
+             ("Year", 2, 60, True)))
         self.album_artist_column = self.album_view.get_column(1)
         self.album_view.get_selection().connect(
             "changed", self._on_album_selected)
@@ -595,18 +598,39 @@ class MainWindow(Gtk.ApplicationWindow):
         self.library_stack.add_named(page, "library")
         return self.library_stack
 
-    def _browser_list(self, store, columns):
+    def _browser_list(self, store, name, columns):
+        """A list for the artist or album browser.
+
+        One column fills the space; the others have a width you can drag
+        (remembered between sessions). Numbers and their headings are
+        right-aligned. An empty column at the end takes up any spare width:
+        otherwise GTK gives it to the last real column, which then grows
+        instead of following the divider you drag."""
         view = Gtk.TreeView(model=store)
         view.set_enable_search(False)
-        for heading, index, expand in columns:
+        saved = self.settings.get("browser_column_widths") or {}
+        self._browser_columns = getattr(self, "_browser_columns", {})
+        for heading, index, width, numeric in columns:
             renderer = Gtk.CellRendererText()
             renderer.set_property("ellipsize", Pango.EllipsizeMode.END)
-            if not expand:
-                renderer.set_property("xalign", 1.0)
             column = Gtk.TreeViewColumn(heading, renderer, text=index)
-            column.set_expand(expand)
             column.set_resizable(True)
+            column.set_min_width(32)
+            if numeric:
+                renderer.set_property("xalign", 1.0)
+                column.set_alignment(1.0)
+            if width is None:
+                column.set_expand(True)
+            else:
+                key = f"{name}:{heading}"
+                column.set_sizing(Gtk.TreeViewColumnSizing.FIXED)
+                column.set_fixed_width(int(saved.get(key, width)))
+                self._browser_columns[key] = column
             view.append_column(column)
+        filler = Gtk.TreeViewColumn("", Gtk.CellRendererText())
+        filler.set_sizing(Gtk.TreeViewColumnSizing.FIXED)
+        filler.set_fixed_width(12)      # the narrowest a heading can be
+        view.append_column(filler)
         scroller = Gtk.ScrolledWindow()
         scroller.set_policy(Gtk.PolicyType.AUTOMATIC,
                             Gtk.PolicyType.AUTOMATIC)
@@ -716,6 +740,11 @@ class MainWindow(Gtk.ApplicationWindow):
         widths = s.get("column_widths") or {}
         widths.update(self.library_list.column_widths())
         s.set("column_widths", widths)
+        browser = s.get("browser_column_widths") or {}
+        for key, column in self._browser_columns.items():
+            if column.get_visible() and column.get_width() > 0:
+                browser[key] = column.get_width()
+        s.set("browser_column_widths", browser)
         s.set("volume", self.volume_scale.get_value())
         s.set("shuffle", self.shuffle)
         s.set("repeat", self.repeat_mode)

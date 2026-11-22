@@ -36,6 +36,7 @@ COLUMNS = (
     ("bitrate", "Bitrate", COL_BITRATE, COL_BITRATE_NUM, 85, True),
 )
 
+MIN_COLUMN_WIDTH = 32
 ICON_PLAYING = "media-playback-start-symbolic"
 ICON_PAUSED = "media-playback-pause-symbolic"
 GRIP_ICON = "spearmint-drag-handle-symbolic"
@@ -242,6 +243,16 @@ class TrackList(Gtk.ScrolledWindow):
             column.get_button().connect(
                 "button-press-event", self._on_header_press)
             self.columns[key] = column
+            # Never so narrow that the divider cannot be grabbed again.
+            column.set_min_width(MIN_COLUMN_WIDTH)
+
+        # An empty column at the end takes up any spare width. Without it
+        # GTK gives that width to the last real column (Format), which
+        # quietly grows whenever another column is made narrower.
+        filler = Gtk.TreeViewColumn("", Gtk.CellRendererText())
+        filler.set_sizing(Gtk.TreeViewColumnSizing.FIXED)
+        filler.set_fixed_width(12)
+        self.view.append_column(filler)
 
         TrackList.instances.append(self)
         self.connect("destroy", lambda *_: TrackList.instances.remove(self))
