@@ -883,7 +883,8 @@ class MainWindow(Gtk.ApplicationWindow):
             self.browser_hpaned.set_position(s.get("artist_list_width"))
             return False
         place_dividers()
-        GLib.timeout_add(300, place_dividers)
+        for delay in (300, 1000):
+            GLib.timeout_add(delay, place_dividers)
         for track_list in TrackList.instances:
             track_list.reset_columns()
         for key, column in self._browser_columns.items():
