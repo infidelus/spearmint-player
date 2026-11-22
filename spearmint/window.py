@@ -27,7 +27,7 @@ gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango  # noqa
 
 from spearmint import APP_NAME, equaliser, playlists, renamer  # noqa
-from spearmint import tags  # noqa: E402
+from spearmint import tags, tray  # noqa: E402
 from spearmint.lookupdialog import LookupDialog  # noqa: E402
 from spearmint.lookupdialog import add_cover_changes  # noqa: E402
 from spearmint.renamedialog import RenameDialog  # noqa: E402
@@ -131,9 +131,12 @@ class MainWindow(Gtk.ApplicationWindow):
         self.player.connect("error", self._on_playback_error)
 
         self.mpris = MprisService(self)
+        self.tray = None
+        self._apply_tray_settings()
         self.notifier = Notifier()
 
-        self.connect("delete-event", self._on_delete)
+        self.connect("delete-event", self._on_close_request)
+        self.connect("window-state-event", self._on_window_state)
         self.connect("key-press-event", self._on_key_press)
 
         self._load_queue()
@@ -731,10 +734,65 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def quit_application(self):
         self._on_delete()
+        if self.tray:
+            self.tray.remove()
         self.destroy()
 
     def present_window(self):
+        self.deiconify()
         self.present()
+        self._update_tray()
+
+    # ---- the system tray ------------------------------------------------
+
+    def _apply_tray_settings(self):
+        """Show or remove the tray icon to match the settings."""
+        wanted = bool(self.settings.get("show_tray_icon")) and tray.available()
+        if wanted and self.tray is None:
+            self.tray = tray.TrayIcon(self)
+            self._update_tray()
+        elif not wanted and self.tray is not None:
+            self.tray.remove()
+            self.tray = None
+            if not self.get_visible():
+                self.present_window()
+
+    def _update_tray(self):
+        if self.tray:
+            self.tray.update(self.current_track,
+                             self.playback_state == "playing",
+                             self.get_visible())
+
+    def toggle_window(self):
+        """Show the window, or hide it in the tray."""
+        if self.get_visible() and self.is_active():
+            self.hide_to_tray()
+        else:
+            self.present_window()
+
+    def hide_to_tray(self):
+        self._save_window_state()
+        self.hide()
+        self._update_tray()
+
+    def _on_close_request(self, *_args):
+        """The window's close button: hide in the tray if that is chosen,
+        otherwise quit."""
+        if self.tray and self.settings.get("close_to_tray"):
+            self.hide_to_tray()
+            return True
+        if self.tray:
+            self.tray.remove()
+        return self._on_delete()
+
+    def _on_window_state(self, _window, event):
+        """Minimising hides the window in the tray, if that is chosen."""
+        iconified = bool(event.new_window_state &
+                         Gdk.WindowState.ICONIFIED)
+        if iconified and self.tray and \
+                self.settings.get("minimise_to_tray"):
+            GLib.idle_add(lambda: (self.hide_to_tray(), False)[1])
+        return False
 
     def _on_key_press(self, _window, event):
         # Space plays or pauses, unless you are typing in a text box.
@@ -2129,6 +2187,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def _on_state_changed(self, _player, state):
         self.playback_state = state
+        self._update_tray()
         playing = state == "playing"
         self.play_button.set_icon_name(
             "media-playback-pause-symbolic" if playing
@@ -2174,6 +2233,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self._mark_playing_rows()
         self.mpris.notify("Metadata", "CanSeek")
         self._notify_track()
+        self._update_tray()
         self._schedule_queue_save()
 
     def _notify_track(self):
@@ -2525,6 +2585,7 @@ class MainWindow(Gtk.ApplicationWindow):
         dialog = PreferencesDialog(self, self.settings)
         dialog.run()
         self.settings.save()
+        self._apply_tray_settings()
         if dialog.changed():
             self.settings.set("music_folders", dialog.folders)
             self.settings.save()

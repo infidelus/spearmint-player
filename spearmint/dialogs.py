@@ -121,6 +121,30 @@ class PreferencesDialog(Gtk.Dialog):
                 "notify_track_change", button.get_active()))
         playback.pack_start(self.notify_check, False, False, 0)
 
+        heading = Gtk.Label(xalign=0)
+        heading.set_markup("<b>System tray</b>")
+        heading.set_margin_top(12)
+        playback.pack_start(heading, False, False, 0)
+        tray_check = self._check(
+            "Show an icon in the system _tray (click it to show or hide "
+            "Spearmint, middle-click to play or pause, scroll for volume)",
+            "show_tray_icon")
+        minimise_check = self._check(
+            "_Minimising hides the window in the tray", "minimise_to_tray")
+        close_check = self._check(
+            "_Closing the window keeps Spearmint playing in the tray (quit "
+            "from the tray's menu or with Ctrl+Q)", "close_to_tray")
+        for check in (minimise_check, close_check):
+            check.set_margin_start(24)
+        for check in (tray_check, minimise_check, close_check):
+            playback.pack_start(check, False, False, 0)
+
+        def follow(button):
+            for check in (minimise_check, close_check):
+                check.set_sensitive(button.get_active())
+        tray_check.connect("toggled", follow)
+        follow(tray_check)
+
         # Tags & Covers page
         covers = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         covers.set_border_width(12)

@@ -119,6 +119,12 @@ Working now:
   lyrics. Time-synced lyrics highlight the line being sung and scroll with
   the music. If the track has no lyrics, Spearmint looks for them and
   shows them straight away, with a button to save them to the file.
+- **System tray**: an icon in the panel shows what is playing when you
+  hover over it. Click it to show or hide Spearmint, middle-click to play
+  or pause, scroll over it to change the volume, and right-click for
+  Play/Pause, Previous, Next, Show/Hide and Quit. Minimising hides the
+  window in the tray; closing it can too, if you choose (*Edit →
+  Preferences → Playback*).
 - **Notifications** (optional, in *Edit → Preferences → Playback*): a
   pop-up with the title, artist and cover when a new track starts while
   Spearmint is in the background.
@@ -128,7 +134,6 @@ Working now:
 
 Planned:
 
-- An option to minimise to the system tray
 
 ## Installing on Linux Mint
 
@@ -228,6 +233,7 @@ it is rebuilt on the next scan.
 | `spearmint/playlists.py` | Loading and saving playlists |
 | `spearmint/mpris.py` | Talking to the Cinnamon sound applet and media keys |
 | `spearmint/notifications.py` | "Now playing" desktop notifications |
+| `spearmint/tray.py` | The icon in the system tray |
 | `spearmint/widgets.py` | The track list and cover view |
 | `spearmint/dialogs.py` | Preferences and other dialogue boxes |
 | `spearmint/config.py` | Settings and file locations |
