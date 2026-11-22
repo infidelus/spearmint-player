@@ -39,7 +39,9 @@ Working now:
   more). Save your own presets too. Open it from the button in the player
   bar or *Playback → Equaliser* (Ctrl+E).
 - **Tag editing**: right-click tracks and choose *Edit Tags…* (or
-  Alt+Enter). Edit one track or many at once; with several selected,
+  Alt+Enter). Besides the usual fields, tabs hold every field a
+  MusicBrainz look-up can fill in (release details, track details,
+  credits and MusicBrainz IDs), so any of them can be corrected. Edit one track or many at once; with several selected,
   fields that differ are only changed if you type in them, and *Number
   Tracks* numbers them 1, 2, 3… in order. Every change is listed for you
   to check before anything is written, and only the fields you change are

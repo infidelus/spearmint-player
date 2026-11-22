@@ -128,6 +128,21 @@ EXTRA_FIELDS = {
 }
 
 FIELD_LABELS = {key: spec[0] for key, spec in EXTRA_FIELDS.items()}
+
+# How the extra fields are grouped in the tag editor and Preferences
+GROUPS = (
+    ("Release", ("originaldate", "releasecountry", "releasestatus",
+                 "releasetype", "packaging", "label", "catalognumber",
+                 "barcode", "asin", "media", "quality")),
+    ("Track", ("isrc", "printednumber", "firstreleasedate",
+               "disambiguation", "rating")),
+    ("Credits", ("lyricist", "producer", "engineer", "mixer", "arranger",
+                 "conductor", "remixer", "performer")),
+    ("MusicBrainz IDs", ("musicbrainz_albumid", "musicbrainz_releasegroupid",
+                         "musicbrainz_albumartistid", "musicbrainz_artistid",
+                         "musicbrainz_trackid", "musicbrainz_releasetrackid",
+                         "musicbrainz_labelid", "musicbrainz_mediumid")),
+)
 DEFAULT_OFF = [key for key, spec in EXTRA_FIELDS.items() if not spec[6]]
 
 # Which column of EXTRA_FIELDS each tag format uses
@@ -148,10 +163,20 @@ def _performer_text(role, name):
 
 
 def _parse_performer(text):
-    """'John Lennon (lead vocals)' -> ('lead vocals', 'John Lennon')"""
-    if text.endswith(")") and " (" in text:
-        name, role = text[:-1].rsplit(" (", 1)
-        return role, name
+    """'John Lennon (lead vocals)' -> ('lead vocals', 'John Lennon').
+    Brackets are matched, so 'Ringo Starr (drums (drum set))' gives
+    ('drums (drum set)', 'Ringo Starr')."""
+    if not text.endswith(")"):
+        return "", text
+    depth = 0
+    for index in range(len(text) - 1, -1, -1):
+        if text[index] == ")":
+            depth += 1
+        elif text[index] == "(":
+            depth -= 1
+            if depth == 0:
+                name = text[:index].rstrip()
+                return (text[index + 1:-1], name) if name else ("", text)
     return "", text
 
 

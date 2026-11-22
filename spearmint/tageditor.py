@@ -44,7 +44,7 @@ class TagEditorDialog(Gtk.Dialog):
         self.edited = set()          # fields the user has typed in
         self.mixed = set()           # fields whose values differ
         self.auto_number = False
-        self.set_default_size(560, -1)
+        self.set_default_size(640, -1)
         self.add_buttons("_Cancel", Gtk.ResponseType.CANCEL,
                          "_Save…", Gtk.ResponseType.OK)
         self.set_default_response(Gtk.ResponseType.OK)
@@ -68,8 +68,15 @@ class TagEditorDialog(Gtk.Dialog):
                 f"alone are not changed.</small>")
         box.pack_start(heading, False, False, 0)
 
-        grid = Gtk.Grid(column_spacing=8, row_spacing=6)
-        box.pack_start(grid, True, True, 0)
+        # The usual fields on the first tab, the extra ones (as filled in
+        # by MusicBrainz) on the others.
+        notebook = Gtk.Notebook()
+        box.pack_start(notebook, True, True, 0)
+        # Keep the cursor on the tab when switching, so a text box does not
+        # take it and hide its "different values" hint.
+        notebook.connect("switch-page", lambda nb, *_: GLib.idle_add(
+            lambda: (nb.grab_focus(), False)[1]))
+        grid = self._page(notebook, "Main")
 
         row = 0
         for field in ("title", "artist", "albumartist", "album"):
@@ -112,6 +119,33 @@ class TagEditorDialog(Gtk.Dialog):
             self._add_row(grid, row, field, self._entry(field))
             row += 1
 
+        from spearmint.extratags import GROUPS, MULTI_VALUED
+        for title, fields in GROUPS:
+            page = self._page(notebook, title)
+            row = 0
+            for field in fields:
+                entry = self._entry(field)
+                if field in MULTI_VALUED:
+                    entry.set_tooltip_text(
+                        "Separate several values with a semicolon (;)")
+                self._add_row(page, row, field, entry)
+                row += 1
+            if title == "Credits":
+                note = Gtk.Label(
+                    label="Separate several names with a semicolon, e.g. "
+                          "“Geoff Emerick; Phil McDonald”. Performers are "
+                          "written as “Name (instrument)”.",
+                    xalign=0, wrap=True, max_width_chars=60)
+                note.get_style_context().add_class("dim-label")
+                page.attach(note, 0, row, 2, 1)
+            elif title == "MusicBrainz IDs":
+                note = Gtk.Label(
+                    label="These link your files to MusicBrainz. It is best "
+                          "to leave them as MusicBrainz set them.",
+                    xalign=0, wrap=True, max_width_chars=60)
+                note.get_style_context().add_class("dim-label")
+                page.attach(note, 0, row, 2, 1)
+
         self.show_all()
         # Start in the first field that has a single value: a text box
         # hides its "different values" hint while the cursor is in it.
@@ -121,6 +155,13 @@ class TagEditorDialog(Gtk.Dialog):
                 break
 
     # ---- building -------------------------------------------------------
+
+    @staticmethod
+    def _page(notebook, title):
+        grid = Gtk.Grid(column_spacing=8, row_spacing=6)
+        grid.set_border_width(12)
+        notebook.append_page(grid, Gtk.Label(label=title))
+        return grid
 
     def _entry(self, field, width=None):
         entry = Gtk.Entry(activates_default=True)
@@ -146,7 +187,7 @@ class TagEditorDialog(Gtk.Dialog):
         self.entries[field] = entry
 
     def _add_row(self, grid, row, field, widget, label=None, expand=True):
-        text = label or f"_{tags.FIELD_NAMES[field]}:"
+        text = label or f"_{tags.field_name(field)}:"
         caption = Gtk.Label.new_with_mnemonic(text)
         caption.set_xalign(1)
         caption.set_mnemonic_widget(self.entries[field])

@@ -209,25 +209,8 @@ class PreferencesDialog(Gtk.Dialog):
 
     def _mb_fields(self):
         """Tick boxes for each extra field MusicBrainz can fill in."""
-        from spearmint.extratags import DEFAULT_OFF, FIELD_LABELS
-        groups = (
-            ("Release", ("originaldate", "releasecountry", "releasestatus",
-                         "releasetype", "packaging", "label",
-                         "catalognumber", "barcode", "asin", "media",
-                         "quality")),
-            ("Track", ("isrc", "printednumber", "firstreleasedate",
-                       "disambiguation", "rating")),
-            ("Credits", ("lyricist", "producer", "engineer", "mixer",
-                         "arranger", "conductor", "remixer", "performer")),
-            ("MusicBrainz IDs", ("musicbrainz_albumid",
-                                 "musicbrainz_releasegroupid",
-                                 "musicbrainz_albumartistid",
-                                 "musicbrainz_artistid",
-                                 "musicbrainz_trackid",
-                                 "musicbrainz_releasetrackid",
-                                 "musicbrainz_labelid",
-                                 "musicbrainz_mediumid")),
-        )
+        from spearmint.extratags import DEFAULT_OFF, FIELD_LABELS, GROUPS
+        groups = GROUPS
         stored = self.settings.get("mb_fields_off")
         switched_off = set(DEFAULT_OFF if stored is None else stored)
 
