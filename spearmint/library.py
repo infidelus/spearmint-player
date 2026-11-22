@@ -119,6 +119,47 @@ def store_track(db, path, stat, info):
     )
 
 
+def expand_paths(paths):
+    """Turn files, folders and playlists into a list of music files, in
+    order. Folders are searched (with their subfolders) in name order;
+    .m3u and .m3u8 playlists give the files they list."""
+    files = []
+    for path in paths:
+        if os.path.isdir(path):
+            for root, dirs, names in os.walk(path):
+                dirs[:] = sorted((d for d in dirs if not d.startswith(".")),
+                                 key=str.casefold)
+                files.extend(os.path.join(root, name)
+                             for name in sorted(names, key=str.casefold)
+                             if tags.is_audio_file(name))
+        elif path.lower().endswith((".m3u", ".m3u8")):
+            files.extend(_playlist_entries(path))
+        elif tags.is_audio_file(path) and os.path.isfile(path):
+            files.append(path)
+    return list(dict.fromkeys(files))         # each file once
+
+
+def _playlist_entries(path):
+    folder = os.path.dirname(path)
+    entries = []
+    try:
+        with open(path, encoding="utf-8-sig", errors="replace") as handle:
+            for line in handle:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                if line.startswith("file://"):
+                    from urllib.parse import unquote, urlparse
+                    line = unquote(urlparse(line).path)
+                elif not os.path.isabs(line):
+                    line = os.path.normpath(os.path.join(folder, line))
+                if tags.is_audio_file(line) and os.path.isfile(line):
+                    entries.append(line)
+    except OSError:
+        pass
+    return entries
+
+
 class Library:
     """Read access to the library for the user interface."""
 

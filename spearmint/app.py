@@ -2,6 +2,22 @@
 
 If you launch Spearmint while it is already open, the existing window is
 brought to the front instead of a second copy starting.
+
+Music files, folders and playlists can be given when starting it (this is
+how "Open With Spearmint" and the file manager's right-click items work).
+If Spearmint is already running, they are passed to it:
+
+    spearmint FILE...              play these (replacing the queue)
+    spearmint --enqueue FILE...    add them to the end of the queue
+    spearmint --play-next FILE...  play them after the current track
+"""
+
+USAGE = """Usage: spearmint [--play | --enqueue | --play-next] [FILE or FOLDER...]
+
+  --play, -p        play the files, replacing the queue (the default)
+  --enqueue, -e     add the files to the end of the queue
+  --play-next, -n   play the files after the current track
+  --help, -h        show this message
 """
 
 import os
@@ -25,9 +41,10 @@ ICON_FILE = os.path.join(DATA_DIR, "icons", "hicolor", "scalable", "apps",
 class SpearmintApp(Gtk.Application):
 
     def __init__(self):
-        flags = getattr(Gio.ApplicationFlags, "DEFAULT_FLAGS",
-                        Gio.ApplicationFlags.FLAGS_NONE)
-        super().__init__(application_id=APP_ID, flags=flags)
+        # Handling the command line ourselves lets a second launch pass its
+        # files to the copy that is already running.
+        super().__init__(application_id=APP_ID,
+                         flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
         self.settings = None
         self.window = None
 
@@ -53,6 +70,42 @@ class SpearmintApp(Gtk.Application):
 
     def _on_window_destroyed(self, _window):
         self.window = None
+
+    def do_command_line(self, command_line):
+        """Runs in the first copy of Spearmint, for its own start-up and for
+        every later launch (with that launch's arguments)."""
+        mode, paths = "play", []
+        for argument in command_line.get_arguments()[1:]:
+            if argument in ("--play", "-p"):
+                mode = "play"
+            elif argument in ("--enqueue", "--queue", "-e", "-a"):
+                mode = "enqueue"
+            elif argument in ("--play-next", "-n"):
+                mode = "next"
+            elif argument in ("--help", "-h"):
+                command_line.print_literal(USAGE)
+                return 0
+            elif argument.startswith("-") and argument != "-":
+                command_line.printerr_literal(
+                    f"Unknown option {argument}\n{USAGE}")
+                return 1
+            else:
+                # Arguments can be file names (relative to where that
+                # launch was started) or file:// addresses.
+                path = command_line.create_file_for_arg(argument).get_path()
+                if path:
+                    paths.append(path)
+
+        new_window = self.window is None
+        if new_window:
+            self.activate()
+        if paths:
+            self.window.open_paths(paths, mode)
+            if mode == "play" and not new_window:
+                self.window.present_window()
+        elif not new_window:
+            self.window.present_window()
+        return 0
 
 
 def main():

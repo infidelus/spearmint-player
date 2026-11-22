@@ -1,0 +1,8 @@
+[Nemo Action]
+Name=Add to Spearmint Queue
+Comment=Add these to the end of Spearmint's queue
+Exec="@EXEC@" --enqueue %F
+Icon-Name=list-add-symbolic
+Selection=notnone
+Extensions=dir;mp3;flac;ogg;oga;opus;m4a;m4b;mp4;aac;wma;wav;aif;aiff;ape;wv;mpc;dsf;m3u;m3u8;
+Quote=double

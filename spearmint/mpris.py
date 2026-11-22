@@ -118,6 +118,10 @@ class MprisService:
             actions[method]()
         elif method == "Seek":
             c.seek_to(c.get_position() + args[0] / 1_000_000)
+        elif method == "OpenUri":
+            path = Gio.File.new_for_uri(args[0]).get_path()
+            if path:
+                c.open_paths([path], "play")
         elif method == "SetPosition":
             track_id, position = args
             if track_id == self._track_id():

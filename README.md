@@ -128,6 +128,14 @@ Working now:
   Play/Pause, Previous, Next, Show/Hide and Quit. Minimising hides the
   window in the tray; closing it can too, if you choose (*Edit →
   Preferences → Playback*).
+- **File manager and "Open With"**: after running `install.sh`,
+  right-click music files, folders or playlists in Nemo for **Play with
+  Spearmint**, **Add to Spearmint Queue** or **Play Next in Spearmint**
+  (folders are searched in order, including their subfolders). Spearmint
+  is also offered under *Open With*, and `./install.sh --default` makes
+  it the default music player. The same works from a terminal:
+  `spearmint FILES`, `spearmint --enqueue FILES`, `spearmint --play-next
+  FILES`; if Spearmint is already open, the files go to it.
 - **Backups**: *File → Back Up Now* saves Spearmint's settings (including
   the equaliser and your presets), the library database, the queue and
   your playlists in one .zip file, by default in *Documents/Spearmint
@@ -167,7 +175,8 @@ You can try it straight away:
 ~/Applications/spearmint-player/spearmint-player
 ```
 
-To add it to your applications menu (under *Sound & Video*):
+To add it to your applications menu (under *Sound & Video*), to *Open
+With* for music files, and to the file manager's right-click menu:
 
 ```bash
 ~/Applications/spearmint-player/install.sh

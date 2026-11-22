@@ -1,0 +1,8 @@
+[Nemo Action]
+Name=Play Next in Spearmint
+Comment=Play these in Spearmint after the current track
+Exec="@EXEC@" --play-next %F
+Icon-Name=media-skip-forward-symbolic
+Selection=notnone
+Extensions=dir;mp3;flac;ogg;oga;opus;m4a;m4b;mp4;aac;wma;wav;aif;aiff;ape;wv;mpc;dsf;m3u;m3u8;
+Quote=double

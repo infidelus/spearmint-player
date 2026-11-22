@@ -107,6 +107,13 @@ class Player(GObject.Object):
         self.playbin.set_state(Gst.State.PLAYING)
         self._set_state("playing")
 
+    def change_next(self, path):
+        """Replace the track already lined up for gapless playback (the
+        queue changed after it was chosen). Does nothing if none is."""
+        if self._pending_path and path and path != self._pending_path:
+            self._pending_path = path
+            self.playbin.set_property("uri", path_to_uri(path))
+
     def pause(self):
         if self.state == "playing":
             self.playbin.set_state(Gst.State.PAUSED)

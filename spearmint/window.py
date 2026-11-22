@@ -1945,6 +1945,32 @@ class MainWindow(Gtk.ApplicationWindow):
         self._shuffle_history = []
         self._next_hint = None
 
+    def open_paths(self, paths, mode="play"):
+        """Play or queue files, folders or playlists given from outside
+        Spearmint (the file manager, or a command). 'mode' is "play"
+        (replace the queue), "enqueue" (add to the end) or "next" (after
+        the current track)."""
+        from spearmint.library import expand_paths
+        files = expand_paths(paths)
+        tracks = self.library.tracks_by_paths(files) if files else []
+        if not tracks:
+            names = ", ".join(os.path.basename(p.rstrip("/")) or p
+                              for p in paths[:3])
+            self.show_message(f"No music found in {names}.")
+            return
+        rows = [track_to_row(track) for track in tracks]
+        idle = self.playback_state == "stopped"
+        if mode == "play":
+            self.play_rows(rows, 0)
+            return
+        first_new = len(self.queue_store) if mode == "enqueue" else \
+            (self._current_index() + 1 if self._current_index() is not None
+             else 0)
+        self.add_to_queue(rows, play_next=(mode == "next"))
+        # Nothing was playing: start with the first of the new tracks.
+        if idle and first_new < len(self.queue_store):
+            self.play_queue_row(self.queue_store[first_new].iter)
+
     def play_rows(self, rows, start_index):
         """Replace the queue with these rows and start playing one."""
         self._replace_queue(rows)
@@ -2002,6 +2028,7 @@ class MainWindow(Gtk.ApplicationWindow):
     def _on_queue_changed(self, *_args):
         if self._bulk_queue_change:
             return
+        self._recheck_lined_up_track()
         self.sidebar.queue_draw()
         if self.stack.get_visible_child_name() == "queue":
             self._update_status()
@@ -2089,6 +2116,18 @@ class MainWindow(Gtk.ApplicationWindow):
         if self.repeat_mode == "all":
             return store[0].iter
         return None
+
+    def _recheck_lined_up_track(self):
+        """If the next track was already lined up for gapless playback
+        and the queue has changed since (Play Next, say), line up the
+        right one instead."""
+        if self._pending_uid is None:
+            return
+        it = self._next_iter(automatic=True)
+        if it is not None and self.queue_store[it][COL_UID] != \
+                self._pending_uid:
+            self._pending_uid = self.queue_store[it][COL_UID]
+            self.player.change_next(self.queue_store[it][COL_PATH])
 
     def _provide_next_track(self):
         """Called just before a track ends, for gapless playback."""
