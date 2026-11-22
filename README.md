@@ -128,6 +128,18 @@ Working now:
   Play/Pause, Previous, Next, Show/Hide and Quit. Minimising hides the
   window in the tray; closing it can too, if you choose (*Edit →
   Preferences → Playback*).
+- **Backups**: *File → Back Up Now* saves Spearmint's settings (including
+  the equaliser and your presets), the library database, the queue and
+  your playlists in one .zip file, by default in *Documents/Spearmint
+  Backups*. Automatic backups are made weekly (or daily or monthly), and
+  only the last few are kept; backups you make yourself are never
+  deleted. *File → Restore from Backup…* puts one back (after making a
+  backup of the current state) and restarts Spearmint. Choose the folder
+  and schedule in *Edit → Preferences → Backup*. Your music files are not
+  included - use Linux Mint's own backup tool for those.
+- **Layout**: drag the dividers between panes and columns to suit; your
+  layout is remembered. *View → Reset Layout* puts everything back as it
+  first was.
 - **Notifications** (optional, in *Edit → Preferences → Playback*): a
   pop-up with the title, artist and cover when a new track starts while
   Spearmint is in the background.
@@ -234,6 +246,7 @@ it is rebuilt on the next scan.
 | `spearmint/mpris.py` | Talking to the Cinnamon sound applet and media keys |
 | `spearmint/notifications.py` | "Now playing" desktop notifications |
 | `spearmint/tray.py` | The icon in the system tray |
+| `spearmint/backup.py` | Backing up and restoring Spearmint's data |
 | `spearmint/widgets.py` | The track list and cover view |
 | `spearmint/dialogs.py` | Preferences and other dialogue boxes |
 | `spearmint/config.py` | Settings and file locations |

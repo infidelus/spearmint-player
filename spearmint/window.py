@@ -27,7 +27,7 @@ gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango  # noqa
 
 from spearmint import APP_NAME, equaliser, playlists, renamer  # noqa
-from spearmint import tags, tray  # noqa: E402
+from spearmint import backup, tags, tray  # noqa: E402
 from spearmint.lookupdialog import LookupDialog  # noqa: E402
 from spearmint.lookupdialog import add_cover_changes  # noqa: E402
 from spearmint.renamedialog import RenameDialog  # noqa: E402
@@ -146,6 +146,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self._update_library_page()
         self._update_status()
         GLib.timeout_add(500, self._tick)
+        # Automatic backups: checked a minute after starting, then hourly.
+        GLib.timeout_add_seconds(60, self._automatic_backup)
         GLib.timeout_add(150, self._follow_lyrics)
 
         if self.settings.get("music_folders"):
@@ -217,6 +219,10 @@ class MainWindow(Gtk.ApplicationWindow):
         self._menu_item(file_menu, "_Rescan Library", self.start_scan, "F5")
         self._menu_item(file_menu, "Find _Albums Needing Tags…",
                         self.show_albums_needing_tags)
+        file_menu.append(Gtk.SeparatorMenuItem())
+        self._menu_item(file_menu, "_Back Up Now", self.back_up_now)
+        self._menu_item(file_menu, "Res_tore from Backup…",
+                        self.restore_from_backup)
         file_menu.append(Gtk.SeparatorMenuItem())
         self._menu_item(file_menu, "_Quit", self.quit_application,
                         "<Control>q")
@@ -768,6 +774,12 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def _on_delete(self, *_args):
         self._closed = True             # stops the timers
+        if getattr(self, "_restored", False):
+            # A backup has just been put in place: saving the settings,
+            # window and queue now would overwrite what was restored.
+            self.player.stop()
+            self.mpris.close()
+            return False
         self._save_window_state()
         self._save_queue()
         if self._scanner:
@@ -2674,6 +2686,96 @@ class MainWindow(Gtk.ApplicationWindow):
         dialog.run()
         dialog.destroy()
 
+    # =====================================================================
+    # Backups
+    # =====================================================================
+
+    def back_up_now(self, automatic=False):
+        """Back up Spearmint's settings, library, queue and playlists."""
+        if getattr(self, "_backing_up", False):
+            return
+        self._backing_up = True
+        folder = backup.folder_from(self.settings)
+        prefix = backup.AUTOMATIC_PREFIX if automatic else \
+            backup.MANUAL_PREFIX
+        self._save_window_state()
+        self._save_queue()
+        values = self.settings.values()
+        if not automatic:
+            self.show_message("Backing up…")
+
+        def done(path, error):
+            self._backing_up = False
+            if error:
+                self._show_error("The backup failed", error) \
+                    if not automatic else \
+                    self.show_message(f"Automatic backup failed: {error}",
+                                      seconds=15)
+                return
+            self.settings.set("backup_last", time.time())
+            self.settings.save()
+            if automatic:
+                backup.prune(folder, int(self.settings.get("backup_keep")
+                                         or 5))
+            self.show_message(f"Backed up to {path}", seconds=10)
+
+        run_in_background(
+            lambda: backup.make_backup(folder, prefix, values), done)
+
+    def _automatic_backup(self):
+        if self._closed:
+            return False
+        if backup.is_due(self.settings):
+            self.back_up_now(automatic=True)
+        GLib.timeout_add_seconds(3600, self._automatic_backup)
+        return False
+
+    def restore_from_backup(self):
+        """Put a backup back, then restart Spearmint."""
+        chooser = Gtk.FileChooserNative.new(
+            "Restore from Backup", self, Gtk.FileChooserAction.OPEN,
+            "_Restore", "_Cancel")
+        zips = Gtk.FileFilter()
+        zips.set_name("Spearmint backups")
+        zips.add_pattern("*.zip")
+        chooser.add_filter(zips)
+        folder = backup.folder_from(self.settings)
+        if os.path.isdir(folder):
+            chooser.set_current_folder(folder)
+        path = chooser.get_filename() \
+            if chooser.run() == Gtk.ResponseType.ACCEPT else None
+        chooser.destroy()
+        if not path:
+            return
+        try:
+            created = backup.describe(path)
+        except backup.BackupError as error:
+            self._show_error("Cannot restore that file", str(error))
+            return
+        if not confirm(
+                self, "Restore this backup?",
+                f"The backup from {created} replaces your current settings, "
+                f"library, queue and playlists. A backup of them is made "
+                f"first, in case you change your mind. Your music files are "
+                f"not touched. Spearmint then restarts.", "_Restore"):
+            return
+        try:
+            self._save_window_state()
+            self._save_queue()
+            backup.make_backup(backup.folder_from(self.settings),
+                               backup.SAFETY_PREFIX, self.settings.values())
+            self.player.stop()
+            if self._scanner:
+                self._scanner.cancel()
+            self.library.db.close()
+            backup.restore(path)
+        except (backup.BackupError, OSError) as error:
+            self._show_error("The restore failed", str(error))
+            return
+        self._restored = True
+        _restart_spearmint()
+        self.quit_application()
+
     def choose_first_folder(self):
         path = choose_folder(self)
         if path:
@@ -2749,3 +2851,15 @@ class MainWindow(Gtk.ApplicationWindow):
         dialog.set_logo_icon_name("spearmint")
         dialog.run()
         dialog.destroy()
+
+
+def _restart_spearmint():
+    """Start Spearmint again once this copy has closed. (Started straight
+    away, the new copy would just hand over to this one and stop.)"""
+    import subprocess
+    import sys
+    launcher = os.path.join(os.path.dirname(os.path.dirname(
+        os.path.realpath(__file__))), "spearmint-player")
+    subprocess.Popen(["sh", "-c", 'sleep 2; exec "$0" "$1"',
+                      sys.executable, launcher],
+                     start_new_session=True)

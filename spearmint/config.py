@@ -65,6 +65,11 @@ DEFAULTS = {
     "show_tray_icon": True,
     "minimise_to_tray": True,
     "close_to_tray": False,
+    "backup_folder": "",          # empty means Documents/Spearmint Backups
+    "backup_automatic": True,
+    "backup_frequency": "weekly",  # daily, weekly or monthly
+    "backup_keep": 5,
+    "backup_last": 0,
     "tagging_ignored_folders": [],
     "mb_album_disambiguation": True,
     "mb_fields_off": None,       # None means the defaults in extratags.py
@@ -123,6 +128,10 @@ class Settings:
             widths.pop("title", None)
             self._values["column_widths"] = widths
         self._values["settings_version"] = SETTINGS_VERSION
+
+    def values(self):
+        """A copy of every setting (for backups)."""
+        return json.loads(json.dumps(self._values))
 
     def get(self, key):
         return self._values.get(key, DEFAULTS.get(key))

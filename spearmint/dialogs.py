@@ -226,6 +226,9 @@ class PreferencesDialog(Gtk.Dialog):
                  "that already have them", "lyrics_only_missing")):
             covers.pack_start(self._check(label, key), False, False, 0)
 
+        notebook.append_page(self._backup_page(parent),
+                             Gtk.Label(label="Backup"))
+
         self.view.get_selection().connect(
             "changed", lambda *_: self._update_buttons())
         self._fill()
@@ -252,6 +255,86 @@ class PreferencesDialog(Gtk.Dialog):
         if it is not None:
             self.folders.remove(model[it][0])
             self._fill()
+
+    def _backup_page(self, window):
+        """Where backups go, and automatic backups."""
+        import time as clock
+        from spearmint import backup
+        settings = self.settings
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        page.set_border_width(12)
+        heading = Gtk.Label(xalign=0)
+        heading.set_markup("<b>Backups</b>")
+        page.pack_start(heading, False, False, 0)
+        about = Gtk.Label(
+            label="A backup holds Spearmint's settings (including the "
+                  "equaliser), the library database, the play queue and "
+                  "your playlists, in one .zip file. Your music files are "
+                  "not included.", xalign=0, wrap=True)
+        about.get_style_context().add_class("dim-label")
+        page.pack_start(about, False, False, 0)
+
+        row = Gtk.Box(spacing=6)
+        row.pack_start(Gtk.Label(label="Save backups in:"), False, False, 0)
+        folder = backup.folder_from(settings)
+        os.makedirs(folder, exist_ok=True)
+        chooser = Gtk.FileChooserButton.new(
+            "Choose a Folder for Backups", Gtk.FileChooserAction.SELECT_FOLDER)
+        chooser.set_filename(folder)
+        chooser.set_hexpand(True)
+        chooser.connect("file-set", lambda button: settings.set(
+            "backup_folder", button.get_filename() or ""))
+        row.pack_start(chooser, True, True, 0)
+        page.pack_start(row, False, False, 0)
+
+        automatic = self._check("Make _automatic backups", "backup_automatic")
+        automatic.set_margin_top(6)
+        page.pack_start(automatic, False, False, 0)
+        options = Gtk.Box(spacing=6)
+        options.set_margin_start(24)
+        frequency = Gtk.ComboBoxText()
+        for key, label in (("daily", "every day"), ("weekly", "every week"),
+                           ("monthly", "every month")):
+            frequency.append(key, label)
+        frequency.set_active_id(settings.get("backup_frequency") or "weekly")
+        frequency.connect("changed", lambda combo: settings.set(
+            "backup_frequency", combo.get_active_id()))
+        keep = Gtk.SpinButton.new_with_range(1, 50, 1)
+        keep.set_value(int(settings.get("backup_keep") or 5))
+        keep.connect("value-changed", lambda spin: settings.set(
+            "backup_keep", spin.get_value_as_int()))
+        for widget in (frequency, Gtk.Label(label=", keeping the last"),
+                       keep, Gtk.Label(label="automatic backups")):
+            options.pack_start(widget, False, False, 0)
+        page.pack_start(options, False, False, 0)
+        automatic.connect("toggled", lambda button: options.set_sensitive(
+            button.get_active()))
+        options.set_sensitive(automatic.get_active())
+        note = Gtk.Label(
+            label="Backups you make yourself are never deleted.",
+            xalign=0)
+        note.set_margin_start(24)
+        note.get_style_context().add_class("dim-label")
+        page.pack_start(note, False, False, 0)
+
+        last = float(settings.get("backup_last") or 0)
+        status = Gtk.Label(xalign=0)
+        status.set_margin_top(12)
+        status.set_text("Last backup: " + (clock.strftime(
+            "%-d %B %Y at %H:%M", clock.localtime(last)) if last else
+            "none yet"))
+        page.pack_start(status, False, False, 0)
+        buttons = Gtk.Box(spacing=6)
+        for label, action in (("_Back Up Now", "back_up_now"),
+                              ("_Restore from Backup…",
+                               "restore_from_backup")):
+            button = Gtk.Button.new_with_mnemonic(label)
+            button.connect("clicked", lambda _b, a=action: (
+                self.response(Gtk.ResponseType.CLOSE),
+                GLib.idle_add(lambda: (getattr(window, a)(), False)[1])))
+            buttons.pack_start(button, False, False, 0)
+        page.pack_start(buttons, False, False, 0)
+        return page
 
     def _mb_fields(self):
         """Tick boxes for each extra field MusicBrainz can fill in."""
