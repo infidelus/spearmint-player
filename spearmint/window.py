@@ -742,6 +742,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.deiconify()
         self.present()
         self._update_tray()
+        # Back on screen: Now Playing may need the current track's lyrics.
+        GLib.timeout_add(300, lambda: (self._maybe_find_lyrics(), False)[1])
 
     # ---- the system tray ------------------------------------------------
 
@@ -792,6 +794,10 @@ class MainWindow(Gtk.ApplicationWindow):
         if iconified and self.tray and \
                 self.settings.get("minimise_to_tray"):
             GLib.idle_add(lambda: (self.hide_to_tray(), False)[1])
+        elif not iconified and \
+                event.changed_mask & Gdk.WindowState.ICONIFIED:
+            # Restored from the taskbar: Now Playing may need lyrics.
+            GLib.idle_add(lambda: (self._maybe_find_lyrics(), False)[1])
         return False
 
     def _on_key_press(self, _window, event):
@@ -1580,11 +1586,20 @@ class MainWindow(Gtk.ApplicationWindow):
                 found[key] = plain_punctuation(found[key])
         return found
 
+    def _window_on_screen(self):
+        """True unless the window is hidden in the tray or minimised."""
+        gdk_window = self.get_window()
+        return self.get_visible() and gdk_window is not None and not (
+            gdk_window.get_state() & Gdk.WindowState.ICONIFIED)
+
     def _maybe_find_lyrics(self):
-        """Look for lyrics automatically when the Now Playing page shows a
-        track that has none (they are only saved if you choose)."""
+        """Look for lyrics automatically when the Now Playing page is on
+        screen and shows a track that has none (they are only saved if you
+        choose). Nothing is looked up while the window is hidden or
+        minimised, or for a track already looked up."""
         track = self.current_track
         if (track and self.settings.get("lyrics_auto_find") and
+                self._window_on_screen() and
                 self.stack.get_visible_child_name() == "nowplaying" and
                 not self.now_playing.file_has_lyrics and
                 self._lyrics_looked_up != track["path"]):

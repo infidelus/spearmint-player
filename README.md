@@ -118,7 +118,10 @@ Working now:
 - **Now Playing**: a page with a large cover, the song details and its
   lyrics. Time-synced lyrics highlight the line being sung and scroll with
   the music. If the track has no lyrics, Spearmint looks for them and
-  shows them straight away, with a button to save them to the file.
+  shows them straight away, with a button to save them to the file. This
+  only happens while the Now Playing page is on screen (not when the
+  window is minimised or hidden in the tray), once per track; otherwise
+  lyrics are only looked up when you ask.
 - **System tray**: an icon in the panel shows what is playing when you
   hover over it. Click it to show or hide Spearmint, middle-click to play
   or pause, scroll over it to change the volume, and right-click for
