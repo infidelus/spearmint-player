@@ -118,6 +118,9 @@ class Settings:
             # width was saved. Let it start again from its normal width.
             widths = dict(self._values.get("column_widths") or {})
             widths.pop("format", None)
+            # Title's saved width included its stretch, so it could only
+            # ever grow (and caused a needless scroll bar).
+            widths.pop("title", None)
             self._values["column_widths"] = widths
         self._values["settings_version"] = SETTINGS_VERSION
 

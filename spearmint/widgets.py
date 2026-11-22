@@ -26,7 +26,7 @@ STORE_TYPES = (
 # key, heading, text column, sort column, default width, right-aligned
 COLUMNS = (
     ("track", "#", COL_TRACKNO, COL_SORT_TRACK, 44, True),
-    ("title", "Title", COL_TITLE, COL_TITLE, 260, False),
+    ("title", "Title", COL_TITLE, COL_TITLE, 200, False),
     ("artist", "Artist", COL_ARTIST, COL_ARTIST, 180, False),
     ("album", "Album", COL_ALBUM, COL_ALBUM, 200, False),
     ("year", "Year", COL_YEAR, COL_YEAR, 60, False),
@@ -251,8 +251,9 @@ class TrackList(Gtk.ScrolledWindow):
         # quietly grows whenever another column is made narrower.
         filler = Gtk.TreeViewColumn("", Gtk.CellRendererText())
         filler.set_sizing(Gtk.TreeViewColumnSizing.FIXED)
-        filler.set_fixed_width(12)
+        filler.set_fixed_width(FILLER_WIDTH)
         self.view.append_column(filler)
+        keep_columns_in_view(self.view, self)
 
         TrackList.instances.append(self)
         self.connect("destroy", lambda *_: TrackList.instances.remove(self))
@@ -384,5 +385,89 @@ class TrackList(Gtk.ScrolledWindow):
             track_list.columns[key].set_visible(key not in hidden)
 
     def column_widths(self):
-        return {key: column.get_width() for key, column in self.columns.items()
-                if column.get_visible() and column.get_width() > 0}
+        """The widths to remember. For the column that fills the space
+        (Title) that is the width it was given, not however far it happens
+        to be stretched, or it could never shrink back next time."""
+        widths = {}
+        for key, column in self.columns.items():
+            if not column.get_visible() or column.get_width() <= 0:
+                continue
+            widths[key] = column.get_fixed_width() if column.get_expand() \
+                else column.get_width()
+        return widths
+
+
+# ---- keeping columns within the visible area -----------------------------
+
+FILLER_WIDTH = 12
+
+
+def keep_columns_in_view(view, scroller):
+    """Stop columns being dragged wider than the space they have, so none
+    can be pushed off the edge or behind a neighbouring list.
+
+    While a divider is being dragged, GTK freezes every other column at
+    its current width, so the dragged column can only grow off the edge.
+    Once the drag has finished (no width changes for a moment), the column
+    that was dragged is trimmed to the space actually free, and the other
+    columns are released again: the one that fills the space goes back to
+    filling it. Columns that were not dragged are never changed, and
+    nothing happens when the window itself is resized (if it is made
+    narrower than the columns, the scroll bar appears as it should)."""
+    columns = view.get_columns()
+    expands = {column: column.get_expand() for column in columns}
+    base = {column: column.get_fixed_width() for column in columns
+            if column.get_expand()}
+    seen = {column: column.get_fixed_width() for column in columns}
+    pending = {"id": 0}
+
+    def settle():
+        pending["id"] = 0
+        available = view.get_visible_rect().width
+        visible = [c for c in columns if c.get_visible()]
+        filler = visible[-1] if visible and not visible[-1].get_title() \
+            else None
+        dragged = [c for c in visible if c is not filler and
+                   c.get_fixed_width() != seen.get(c)]
+        if dragged and available > 1:
+            for column in dragged:
+                others = 0
+                for other in visible:
+                    if other is column or other is filler:
+                        continue
+                    others += base.get(other, 0) if expands[other] \
+                        else other.get_width()
+                fit = available - others - FILLER_WIDTH
+                width = max(column.get_min_width(),
+                            min(column.get_fixed_width(), fit))
+                if expands[column]:
+                    base[column] = width
+                column.set_fixed_width(width)
+            # The column that fills the space was frozen at its width as it
+            # was when the drag began; release it so it fills what is left.
+            for other in visible:
+                if other not in dragged and expands[other]:
+                    _release(view, other)
+                    other.set_fixed_width(base[other])
+            if filler:
+                filler.set_fixed_width(FILLER_WIDTH)
+        for column in columns:
+            seen[column] = column.get_fixed_width()
+        return False
+
+    def changed(*_args):
+        # Wait until the drag has finished before tidying up.
+        if pending["id"]:
+            GLib.source_remove(pending["id"])
+        pending["id"] = GLib.timeout_add(250, settle)
+
+    for column in columns:
+        column.connect("notify::width", changed)
+
+
+def _release(view, column):
+    """Undo GTK's freezing of a column's width after a drag. Taking the
+    column out and putting it straight back is the only way GTK 3 offers."""
+    index = view.get_columns().index(column)
+    view.remove_column(column)
+    view.insert_column(column, index)

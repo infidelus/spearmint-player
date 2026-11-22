@@ -52,6 +52,7 @@ from spearmint.tageditor import (RESPONSE_NEXT,  # noqa: E402
 from spearmint.widgets import (ALL_COLUMNS, COL_DURATION, COL_ICON, COL_PATH,  # noqa
                                COL_PLAYED, COL_UID, ICON_PAUSED,
                                ICON_PLAYING, fill_store,
+                               keep_columns_in_view,
                                TrackList, format_time, new_store,
                                pixbuf_from_bytes, row_to_track,
                                track_count_text, track_to_row)
@@ -608,6 +609,10 @@ class MainWindow(Gtk.ApplicationWindow):
         instead of following the divider you drag."""
         view = Gtk.TreeView(model=store)
         view.set_enable_search(False)
+        # Every column has a set width, so GTK can lay the list out quickly
+        # and give the filling column back its spare space when another
+        # column is widened.
+        view.set_fixed_height_mode(True)
         saved = self.settings.get("browser_column_widths") or {}
         self._browser_columns = getattr(self, "_browser_columns", {})
         for heading, index, width, numeric in columns:
@@ -620,7 +625,12 @@ class MainWindow(Gtk.ApplicationWindow):
                 renderer.set_property("xalign", 1.0)
                 column.set_alignment(1.0)
             if width is None:
+                # Fills the spare space, but can be squeezed down to this
+                # width (long names are shortened with "…") so the other
+                # columns can be widened.
                 column.set_expand(True)
+                column.set_sizing(Gtk.TreeViewColumnSizing.FIXED)
+                column.set_fixed_width(120)
             else:
                 key = f"{name}:{heading}"
                 column.set_sizing(Gtk.TreeViewColumnSizing.FIXED)
@@ -635,6 +645,7 @@ class MainWindow(Gtk.ApplicationWindow):
         scroller.set_policy(Gtk.PolicyType.AUTOMATIC,
                             Gtk.PolicyType.AUTOMATIC)
         scroller.add(view)
+        keep_columns_in_view(view, scroller)
         return view, scroller
 
     # ---- queue and playlist pages ----------------------------------------
