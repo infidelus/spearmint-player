@@ -61,8 +61,11 @@ class TagEditorDialog(Gtk.Dialog):
         """Show the tags of some files. Called again, with the next track's
         tags, when moving through a list, so the window stays open."""
         box = self.get_content_area()
-        for child in box.get_children():
+        # Remove the previous track's fields - but only what was added here:
+        # the window's Cancel and Save buttons live in the same box.
+        for child in getattr(self, "_loaded_widgets", []):
             child.destroy()
+        before = set(box.get_children())
         count = len(originals)
         genres = self.genres
         self.set_title("Edit Tags" if count == 1
@@ -201,6 +204,8 @@ class TagEditorDialog(Gtk.Dialog):
                 note.get_style_context().add_class("dim-label")
                 page.attach(note, 0, row, 2, 1)
 
+        self._loaded_widgets = [child for child in box.get_children()
+                                if child not in before]
         self.show_all()
         if tab:
             notebook.set_current_page(tab)

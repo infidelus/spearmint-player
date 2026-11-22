@@ -1343,7 +1343,15 @@ class MainWindow(Gtk.ApplicationWindow):
             elif response == Gtk.ResponseType.OK:
                 step = None
             else:
-                return None                       # Cancel or closed
+                # Cancel, or the window was closed: check for unsaved edits.
+                if editor.validate() or not editor.changes():
+                    return None
+                choice = self._ask_save_changes(editor)
+                if choice == "discard":
+                    return None
+                if choice == "keep-editing":
+                    continue
+                step = None                       # save them
             problem = editor.validate()
             if problem:
                 self._show_error("Please check the numbers", problem,
@@ -1369,6 +1377,23 @@ class MainWindow(Gtk.ApplicationWindow):
             if corrected:
                 self._write_tag_changes(corrected)
             return step
+
+    @staticmethod
+    def _ask_save_changes(parent):
+        """'save', 'discard' or 'keep-editing'."""
+        dialog = Gtk.MessageDialog(
+            transient_for=parent, modal=True,
+            message_type=Gtk.MessageType.QUESTION,
+            buttons=Gtk.ButtonsType.NONE,
+            text="Save your changes to the tags?")
+        dialog.format_secondary_text(
+            "You have changed some tags but not saved them.")
+        dialog.add_buttons("Close _Without Saving", 1, "_Cancel", 2,
+                           "_Save…", 3)
+        dialog.set_default_response(3)
+        answer = dialog.run()
+        dialog.destroy()
+        return {1: "discard", 3: "save"}.get(answer, "keep-editing")
 
     def _highlight_track(self, track_list, path):
         """Select a track in a list and scroll to it."""
