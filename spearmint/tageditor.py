@@ -44,22 +44,34 @@ class TagEditorDialog(Gtk.Dialog):
     """
 
     def __init__(self, parent, originals, genres=(), position=None, tab=0):
+        super().__init__(title="Edit Tags", transient_for=parent, modal=True)
+        self.genres = genres
+        self.position = None
+        self.set_default_size(640, -1)
+        self.add_buttons("_Cancel", Gtk.ResponseType.CANCEL,
+                         "_Save…", Gtk.ResponseType.OK)
+        self.set_default_response(Gtk.ResponseType.OK)
+        self.connect("key-press-event", self._on_key)
+        box = self.get_content_area()
+        box.set_border_width(12)
+        box.set_spacing(12)
+        self.load(originals, position, tab)
+
+    def load(self, originals, position=None, tab=0):
+        """Show the tags of some files. Called again, with the next track's
+        tags, when moving through a list, so the window stays open."""
+        box = self.get_content_area()
+        for child in box.get_children():
+            child.destroy()
         count = len(originals)
-        title = "Edit Tags" if count == 1 else f"Edit Tags ({count} tracks)"
-        super().__init__(title=title, transient_for=parent, modal=True)
+        genres = self.genres
+        self.set_title("Edit Tags" if count == 1
+                       else f"Edit Tags ({count} tracks)")
         self.originals = originals
         self.entries = {}
         self.edited = set()          # fields the user has typed in
         self.mixed = set()           # fields whose values differ
         self.auto_number = False
-        self.set_default_size(640, -1)
-        self.add_buttons("_Cancel", Gtk.ResponseType.CANCEL,
-                         "_Save…", Gtk.ResponseType.OK)
-        self.set_default_response(Gtk.ResponseType.OK)
-
-        box = self.get_content_area()
-        box.set_border_width(12)
-        box.set_spacing(12)
 
         # What is being edited
         heading = Gtk.Label(xalign=0)
@@ -93,7 +105,6 @@ class TagEditorDialog(Gtk.Dialog):
             nav.pack_start(self.next_button, False, False, 0)
             header.pack_end(nav, False, False, 0)
             header.pack_end(counter, False, False, 6)
-            self.connect("key-press-event", self._on_key)
         box.pack_start(header, False, False, 0)
 
         # The usual fields on the first tab, the extra ones (as filled in
@@ -212,7 +223,7 @@ class TagEditorDialog(Gtk.Dialog):
 
     def _on_key(self, _dialog, event):
         from gi.repository import Gdk
-        if event.state & Gdk.ModifierType.MOD1_MASK:     # Alt
+        if self.position and event.state & Gdk.ModifierType.MOD1_MASK:
             if event.keyval == Gdk.KEY_Up and \
                     self.previous_button.get_sensitive():
                 self.response(RESPONSE_PREVIOUS)

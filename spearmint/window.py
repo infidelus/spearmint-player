@@ -1281,7 +1281,9 @@ class MainWindow(Gtk.ApplicationWindow):
             else:
                 neighbours = None
 
-        tab, place = 0, None
+        # One editor window is used throughout; moving to another track
+        # loads that track's tags into it.
+        editor = None
         while True:
             if neighbours:
                 paths = [neighbours[index]]
@@ -1294,22 +1296,23 @@ class MainWindow(Gtk.ApplicationWindow):
                     unreadable.append(f"{os.path.basename(path)}: {error}")
             if unreadable:
                 self._show_error("Some files cannot be edited",
-                                 "\n".join(unreadable[:20]))
+                                 "\n".join(unreadable[:20]), parent=editor)
             if not originals:
-                return
+                break
 
-            editor = TagEditorDialog(
-                self, originals, self.library.genres(),
-                position=(index, len(neighbours)) if neighbours else None,
-                tab=tab)
-            if place:
-                editor.move(*place)
+            position = (index, len(neighbours)) if neighbours else None
+            if editor is None:
+                editor = TagEditorDialog(self, originals,
+                                         self.library.genres(),
+                                         position=position)
+            else:
+                editor.load(originals, position, editor.current_tab)
             move = self._run_tag_editor(editor, originals)
-            tab, place = editor.current_tab, editor.get_position()
-            editor.destroy()
             if move is None:
-                return
+                break
             index += move
+        if editor is not None:
+            editor.destroy()
 
     def _run_tag_editor(self, editor, originals):
         """Run one tag editor until it is done. Returns -1 or +1 to move to
