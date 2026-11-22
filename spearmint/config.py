@@ -60,6 +60,8 @@ DEFAULTS = {
     "lyrics_save_lrc": False,
     "lyrics_only_missing": True,
     "lyrics_auto_find": True,
+    "offer_new_album_tagging": True,
+    "tagging_ignored_folders": [],
     "mb_album_disambiguation": True,
     "mb_fields_off": None,       # None means the defaults in extratags.py
 }

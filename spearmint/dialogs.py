@@ -180,6 +180,10 @@ class PreferencesDialog(Gtk.Dialog):
             "“ ”), for lyrics too", "mb_plain_punctuation"), False, False, 0)
         covers.pack_start(self._mb_fields(), True, True, 0)
 
+        covers.pack_start(self._check(
+            "_Offer to tag new albums that arrive without proper tags",
+            "offer_new_album_tagging"), False, False, 0)
+
         heading = Gtk.Label(xalign=0)
         heading.set_markup("<b>Lyrics</b>")
         heading.set_margin_top(12)

@@ -70,11 +70,14 @@ class LookupDialog(Gtk.Dialog):
         self.barcode_entry.set_placeholder_text("e.g. 5099902987125")
         self.barcode_entry.set_input_purpose(Gtk.InputPurpose.DIGITS)
         search.pack_start(Gtk.Label(label="or"), False, False, 6)
+        # Untagged files: guess from the folders (…/Artist/Album/file).
+        from spearmint.newalbums import guess_from_folders
+        folder_artist, folder_album = guess_from_folders(files[0][0])
         self.artist_entry = self._labelled(
             search, "_Artist:", first.get("albumartist") or
-            first.get("artist", ""), 18)
+            first.get("artist") or folder_artist, 18)
         self.album_entry = self._labelled(
-            search, "A_lbum:", first.get("album", ""), 22)
+            search, "A_lbum:", first.get("album") or folder_album, 22)
         search_button = Gtk.Button.new_with_mnemonic("_Search")
         search_button.connect("clicked", lambda *_: self.search())
         search.pack_start(search_button, False, False, 0)

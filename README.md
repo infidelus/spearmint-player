@@ -84,6 +84,14 @@ Working now:
   stored under the standard names MusicBrainz Picard uses, which other
   players and taggers (Puddletag included) understand. Your genres and
   comments are left alone.
+- **New albums without tags**: when a library scan finds new albums whose
+  tracks are missing basic tags (no album, no artist, titles that are
+  just file names, or no track numbers), a bar at the top of the library
+  offers to tag them. *Tag Them…* lists them; look each one up on
+  MusicBrainz (the artist and album are guessed from the folder names if
+  need be), review, and the tags and cover are written. *Ignore* stops an
+  album being offered again. *File → Find Albums Needing Tags…* checks
+  the whole library, and the offer can be switched off in Preferences.
 - **Cover art**: covers from the Cover Art Archive (500 or 1200 pixels),
   or *Set Cover from File…* to use an image of your own. Covers can be
   embedded in the files and/or saved as `folder.jpg` in the album folder
@@ -120,8 +128,6 @@ Working now:
 
 Planned:
 
-- Optionally offering to tag new albums that arrive without tags, and
-  fetch their artwork
 - An option to minimise to the system tray
 
 ## Installing on Linux Mint
@@ -216,6 +222,7 @@ it is rebuilt on the next scan.
 | `spearmint/lyrics.py` | Finding lyrics (LRCLIB), synced lyrics and storing them |
 | `spearmint/nowplaying.py` | The Now Playing page |
 | `spearmint/lyricssearch.py` | The Search for Lyrics window |
+| `spearmint/newalbums.py` | The Albums Needing Tags window |
 | `spearmint/library.py` | The library database and folder scanner |
 | `spearmint/tags.py` | Reading and writing tags and cover art, using Mutagen |
 | `spearmint/playlists.py` | Loading and saving playlists |

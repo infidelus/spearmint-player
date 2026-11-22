@@ -236,6 +236,41 @@ class Library:
         self.db.commit()
         return len(updates)
 
+    def albums_needing_tags(self, paths=None):
+        """Albums (folders) whose tracks are missing basic tags.
+
+        Looks at the given files, or the whole library. Returns a list of
+        (folder, [track dicts], [what is missing]) sorted by folder."""
+        if paths is None:
+            rows = self.db.execute(TRACK_SELECT)
+            tracks = [row_to_track(row) for row in rows]
+        else:
+            tracks = self.tracks_by_paths(paths)
+        folders = {}
+        for track in tracks:
+            folders.setdefault(os.path.dirname(track["path"]), []).append(
+                track)
+        result = []
+        for folder, members in sorted(folders.items()):
+            missing = []
+            if any(not t["album"] for t in members):
+                missing.append("album")
+            if any(not t["artist"] for t in members):
+                missing.append("artist")
+            # With no title tag, the library shows the file name instead.
+            if any(t["title"] == os.path.splitext(
+                    os.path.basename(t["path"]))[0] for t in members):
+                missing.append("titles")
+            if len(members) > 1 and any(not t["tracknumber"]
+                                        for t in members):
+                missing.append("track numbers")
+            if missing:
+                members.sort(key=lambda t: (t["discnumber"] or 0,
+                                            t["tracknumber"] or 0,
+                                            t["path"]))
+                result.append((folder, members, missing))
+        return result
+
     def tracks_by_paths(self, paths):
         """Look tracks up by file path, keeping the order given. Files that
         are not in the library are read from disk; missing files are
@@ -283,6 +318,7 @@ class Scanner(threading.Thread):
 
     def run(self):
         summary = {"added": 0, "updated": 0, "removed": 0, "failed": 0,
+                   "added_paths": [],
                    "skipped_folders": []}
         try:
             self._scan(summary)
@@ -342,6 +378,8 @@ class Scanner(threading.Thread):
                 continue
             store_track(db, path, stat, info)
             summary["updated" if previous else "added"] += 1
+            if not previous:
+                summary["added_paths"].append(path)
             pending += 1
             if pending >= self.BATCH_SIZE:
                 db.commit()

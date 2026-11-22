@@ -40,6 +40,7 @@ from spearmint.library import (UNKNOWN_ALBUM, Library,  # noqa: E402
 from spearmint.mpris import MprisService  # noqa: E402
 from spearmint.nowplaying import NowPlayingPage  # noqa: E402
 from spearmint.lyricssearch import LyricsSearchDialog  # noqa: E402
+from spearmint.newalbums import AlbumsNeedingTagsDialog  # noqa: E402
 from spearmint import lyrics  # noqa: E402
 from spearmint.lookupdialog import run_in_background  # noqa: E402
 from spearmint.musicbrainz import plain_punctuation  # noqa: E402
@@ -210,6 +211,8 @@ class MainWindow(Gtk.ApplicationWindow):
                         self.save_queue_as_playlist, "<Control>s")
         file_menu.append(Gtk.SeparatorMenuItem())
         self._menu_item(file_menu, "_Rescan Library", self.start_scan, "F5")
+        self._menu_item(file_menu, "Find _Albums Needing Tags…",
+                        self.show_albums_needing_tags)
         file_menu.append(Gtk.SeparatorMenuItem())
         self._menu_item(file_menu, "_Quit", self.quit_application,
                         "<Control>q")
@@ -524,6 +527,20 @@ class MainWindow(Gtk.ApplicationWindow):
 
         # The library itself
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+
+        # A bar offering to tag new albums that arrived without tags
+        self.new_albums_bar = Gtk.InfoBar(
+            message_type=Gtk.MessageType.QUESTION)
+        self.new_albums_label = Gtk.Label(xalign=0, wrap=True)
+        self.new_albums_bar.get_content_area().pack_start(
+            self.new_albums_label, True, True, 0)
+        self.new_albums_bar.add_button("_Tag Them…", 1)
+        self.new_albums_bar.add_button("_Not Now", 2)
+        self.new_albums_bar.connect("response", self._on_new_albums_bar)
+        self.new_albums_bar.set_no_show_all(True)
+        self.new_albums_label.show()
+        page.pack_start(self.new_albums_bar, False, False, 0)
+        self._new_albums = []
         search_bar = Gtk.Box(spacing=6)
         search_bar.set_border_width(6)
         self.search_entry = Gtk.SearchEntry()
@@ -1131,7 +1148,7 @@ class MainWindow(Gtk.ApplicationWindow):
         else:
             self.show_message("Select some tracks (or an album) first.")
 
-    def look_up(self, rows):
+    def look_up(self, rows, parent=None):
         """Look an album up on MusicBrainz, review, then write."""
         paths = list(dict.fromkeys(row[COL_PATH] for row in rows))
         files, unreadable = renamer.read_files(paths)
@@ -1140,7 +1157,7 @@ class MainWindow(Gtk.ApplicationWindow):
                              "\n".join(unreadable[:20]))
         if not files:
             return
-        dialog = LookupDialog(self, files, self.settings)
+        dialog = LookupDialog(parent or self, files, self.settings)
         chosen = None
         while dialog.run() == Gtk.ResponseType.OK:
             changes = dialog.changes()
@@ -1266,7 +1283,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self._open_playlist(self._current_playlist)
         self._schedule_queue_save()
 
-    def edit_tags(self, rows, source=None):
+    def edit_tags(self, rows, source=None, parent=None):
         """Open the tag editor for some tracks, review, then write.
 
         When one track is edited from a list ('source'), the editor has
@@ -1302,7 +1319,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
             position = (index, len(neighbours)) if neighbours else None
             if editor is None:
-                editor = TagEditorDialog(self, originals,
+                editor = TagEditorDialog(parent or self, originals,
                                          self.library.genres(),
                                          position=position)
             else:
@@ -2391,7 +2408,79 @@ class MainWindow(Gtk.ApplicationWindow):
         for folder in summary.get("skipped_folders", []):
             self.show_message(
                 f"No music found in {folder} – is the drive connected?")
+        if summary.get("added_paths") and not self._scan_started_empty:
+            self._offer_new_albums(summary["added_paths"])
         return False
+
+    # =====================================================================
+    # Albums that arrive without tags
+    # =====================================================================
+
+    def _albums_to_offer(self, paths=None):
+        ignored = set(self.settings.get("tagging_ignored_folders") or [])
+        return [album for album in self.library.albums_needing_tags(paths)
+                if album[0] not in ignored]
+
+    def _offer_new_albums(self, added_paths):
+        """Offer to tag new albums that are missing basic tags."""
+        if not self.settings.get("offer_new_album_tagging"):
+            return
+        albums = self._albums_to_offer(added_paths)
+        known = {album[0] for album in self._new_albums}
+        self._new_albums += [a for a in albums if a[0] not in known]
+        count = len(self._new_albums)
+        if not count:
+            return
+        self.new_albums_label.set_markup(
+            f"<b>{count:,} new album{'s' if count != 1 else ''} arrived "
+            f"without proper tags.</b> Spearmint can look "
+            f"{'them' if count != 1 else 'it'} up on MusicBrainz and fetch "
+            f"the cover{'s' if count != 1 else ''}.")
+        self.new_albums_bar.show()
+        self._show_sidebar_kind(SIDEBAR_LIBRARY)
+
+    def _on_new_albums_bar(self, bar, response):
+        bar.hide()
+        albums, self._new_albums = self._new_albums, []
+        if response == 1:
+            self.show_albums_needing_tags(albums)
+
+    def show_albums_needing_tags(self, albums=None):
+        """List albums with missing tags, to look them up one by one."""
+        if albums is None:
+            albums = self._albums_to_offer()
+            self.new_albums_bar.hide()
+            self._new_albums = []
+        else:
+            # Some may have been tagged since they were offered.
+            albums = self._albums_to_offer(
+                [t["path"] for _folder, tracks, _m in albums for t in tracks])
+        if not albums:
+            self.show_message("Every album has its basic tags.")
+            return
+
+        def recheck(tracks):
+            found = self.library.albums_needing_tags(
+                [t["path"] for t in tracks])
+            return found[0][2] if found else []
+
+        def ignore(folder):
+            ignored = list(self.settings.get("tagging_ignored_folders") or [])
+            if folder not in ignored:
+                ignored.append(folder)
+                self.settings.set("tagging_ignored_folders", ignored)
+                self.settings.save()
+
+        dialog = AlbumsNeedingTagsDialog(
+            self, albums, self.settings.get("music_folders") or [],
+            types.SimpleNamespace(
+                look_up=lambda tracks, parent: self.look_up(
+                    [track_to_row(t) for t in tracks], parent=parent),
+                edit=lambda tracks, parent: self.edit_tags(
+                    [track_to_row(t) for t in tracks], parent=parent),
+                ignore=ignore, recheck=recheck))
+        dialog.run()
+        dialog.destroy()
 
     def choose_first_folder(self):
         path = choose_folder(self)
