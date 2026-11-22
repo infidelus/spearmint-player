@@ -18,6 +18,8 @@ in a .lrc file next to the track, which many players look for.
 import json
 import os
 import re
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -41,21 +43,59 @@ class LyricsError(Exception):
 # Finding lyrics online
 # --------------------------------------------------------------------------
 
-def _get(path, **params):
+# LRCLIB asks programs not to send requests too quickly; when they do, it
+# answers "429 - too many requests". So requests are spaced out, and a 429
+# (or a busy 503) is waited out and retried rather than given up on.
+MIN_INTERVAL = 0.6          # seconds between requests
+ATTEMPTS = 6
+_lock = threading.Lock()
+_last_request = 0.0
+
+
+def _pause_before_request():
+    global _last_request
+    with _lock:
+        wait = _last_request + MIN_INTERVAL - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+        _last_request = time.monotonic()
+
+
+def _get(path, on_wait=None, **params):
     url = API + path + "?" + urllib.parse.urlencode(
         {k: v for k, v in params.items() if v})
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    try:
-        with urllib.request.urlopen(request, timeout=20) as response:
-            return json.loads(response.read())
-    except urllib.error.HTTPError as error:
-        if error.code == 404:
-            return None
-        raise LyricsError(f"The lyrics service replied with an error "
-                          f"({error.code}).") from error
-    except (urllib.error.URLError, OSError, ValueError) as error:
-        raise LyricsError("Could not reach the lyrics service "
-                          "(lrclib.net). Is the computer online?") from error
+    for attempt in range(ATTEMPTS):
+        _pause_before_request()
+        try:
+            with urllib.request.urlopen(request, timeout=20) as response:
+                return json.loads(response.read())
+        except urllib.error.HTTPError as error:
+            if error.code == 404:
+                return None
+            if error.code in (429, 503) and attempt < ATTEMPTS - 1:
+                retry_after = (error.headers.get("Retry-After") or "").strip()
+                pause = float(retry_after) if retry_after.isdigit() else 0
+                # Wait longer each time: 2, 4, 8, 16, 32 seconds.
+                seconds = min(max(pause, 2 ** (attempt + 1)), 60)
+                if on_wait:
+                    on_wait(seconds)
+                time.sleep(seconds)
+                continue
+            if error.code in (429, 503):
+                raise LyricsError(
+                    "The lyrics service (lrclib.net) is busy at the moment. "
+                    "Please try again in a few minutes.") from error
+            raise LyricsError(f"The lyrics service replied with an error "
+                              f"({error.code}).") from error
+        except (urllib.error.URLError, OSError, ValueError) as error:
+            if attempt < 2:
+                time.sleep(2)
+                continue
+            raise LyricsError("Could not reach the lyrics service "
+                              "(lrclib.net). Is the computer online?") \
+                from error
+    raise LyricsError("The lyrics service did not answer.")
 
 
 def _result(found):
@@ -68,22 +108,24 @@ def _result(found):
     }
 
 
-def find(artist, title, album="", duration=0):
+def find(artist, title, album="", duration=0, on_wait=None):
     """Look a song up. Returns a dict with 'plain', 'synced' (LRC text, or
-    '') and 'instrumental', or None if nothing suitable was found."""
+    '') and 'instrumental', or None if nothing suitable was found.
+    'on_wait(seconds)' is called if the service asks us to slow down."""
     if not artist or not title:
         return None
     seconds = int(round(duration or 0))
     # An exact match first (artist, title, album and length)...
     if seconds > 0:
-        found = _get("get", artist_name=artist, track_name=title,
+        found = _get("get", on_wait, artist_name=artist, track_name=title,
                      album_name=album, duration=seconds)
         if found and abs((found.get("duration") or 0) - duration) <= 15 \
                 and (found.get("plainLyrics") or found.get("syncedLyrics")
                      or found.get("instrumental")):
             return _result(found)
     # ...otherwise search, and take the closest in length.
-    results = _get("search", artist_name=artist, track_name=title) or []
+    results = _get("search", on_wait, artist_name=artist,
+                   track_name=title) or []
     usable = [r for r in results
               if r.get("plainLyrics") or r.get("syncedLyrics")]
     if not usable:

@@ -1526,9 +1526,16 @@ class MainWindow(Gtk.ApplicationWindow):
                 if skip_existing and lyrics.read_embedded(track["path"]):
                     state["skipped"] += 1
                     continue
+                def waiting(seconds, index=index):
+                    GLib.idle_add(label.set_text,
+                                  f"The lyrics service asked Spearmint to "
+                                  f"slow down, so it is waiting "
+                                  f"{seconds:.0f} seconds… "
+                                  f"({index + 1} of {len(tracks)})")
                 try:
                     found = lyrics.find(track["artist"], track["title"],
-                                        track["album"], track["duration"])
+                                        track["album"], track["duration"],
+                                        on_wait=waiting)
                 except lyrics.LyricsError as error:
                     state["error"] = str(error)
                     break
@@ -1543,8 +1550,13 @@ class MainWindow(Gtk.ApplicationWindow):
             if state["cancelled"] and not state["found"]:
                 return
             if state["error"] or error:
-                self._show_error("Could not finish finding lyrics",
-                                 state["error"] or error)
+                detail = state["error"] or error
+                if state["found"]:
+                    detail += (f"\n\nThe lyrics found before this "
+                               f"({len(state['found']):,} track"
+                               f"{'s' if len(state['found']) != 1 else ''}) "
+                               f"are shown next so you can save them.")
+                self._show_error("Could not finish finding lyrics", detail)
             summary = [f"Found lyrics for {len(state['found']):,} of "
                        f"{len(tracks):,} track"
                        f"{'s' if len(tracks) != 1 else ''}"]
