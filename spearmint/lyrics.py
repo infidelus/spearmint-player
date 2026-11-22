@@ -108,35 +108,94 @@ def _result(found):
     }
 
 
+def _has_lyrics(item):
+    return bool(item.get("plainLyrics") or item.get("syncedLyrics"))
+
+
+def _closest(items, duration, within):
+    """The item nearest in length (synced lyrics preferred on a tie), or
+    None if even that is more than 'within' seconds out."""
+    if not items:
+        return None
+    if not duration:
+        return items[0]
+    best = min(items, key=lambda r: (abs((r.get("duration") or 0) -
+                                         duration),
+                                     not r.get("syncedLyrics")))
+    if abs((best.get("duration") or 0) - duration) > within:
+        return None
+    return best
+
+
 def find(artist, title, album="", duration=0, on_wait=None):
     """Look a song up. Returns a dict with 'plain', 'synced' (LRC text, or
     '') and 'instrumental', or None if nothing suitable was found.
-    'on_wait(seconds)' is called if the service asks us to slow down."""
+    'on_wait(seconds)' is called if the service asks us to slow down.
+
+    1. An exact match on artist, title, album and length.
+    2. A search on artist and title, taking the nearest in length.
+    3. A search on the title alone, for songs filed under someone else
+       (a singer rather than the composer, say). Only the same title and
+       a length within 3 seconds is accepted, to avoid a different song
+       that happens to share the name.
+    An entry marked "instrumental" is only reported if no lyrics turn up
+    for another version."""
     if not artist or not title:
         return None
     seconds = int(round(duration or 0))
-    # An exact match first (artist, title, album and length)...
+    instrumental = None
     if seconds > 0:
         found = _get("get", on_wait, artist_name=artist, track_name=title,
                      album_name=album, duration=seconds)
-        if found and abs((found.get("duration") or 0) - duration) <= 15 \
-                and (found.get("plainLyrics") or found.get("syncedLyrics")
-                     or found.get("instrumental")):
-            return _result(found)
-    # ...otherwise search, and take the closest in length.
+        if found and abs((found.get("duration") or 0) - duration) <= 15:
+            if _has_lyrics(found):
+                return _result(found)
+            if found.get("instrumental"):
+                instrumental = found
+
     results = _get("search", on_wait, artist_name=artist,
                    track_name=title) or []
-    usable = [r for r in results
-              if r.get("plainLyrics") or r.get("syncedLyrics")]
-    if not usable:
-        return None
-    if duration:
-        usable.sort(key=lambda r: (abs((r.get("duration") or 0) - duration),
-                                   not r.get("syncedLyrics")))
-        # Much longer or shorter is probably a different version.
-        if abs((usable[0].get("duration") or 0) - duration) > 15:
-            return None
-    return _result(usable[0])
+    best = _closest([r for r in results if _has_lyrics(r)], duration, 15)
+    if best:
+        return _result(best)
+
+    if seconds > 0:
+        wanted = title.casefold().strip()
+        results = _get("search", on_wait, q=title) or []
+        same_title = [r for r in results if _has_lyrics(r) and
+                      (r.get("trackName") or "").casefold().strip() == wanted]
+        best = _closest(same_title, duration, 3)
+        if best:
+            return _result(best)
+
+    return _result(instrumental) if instrumental else None
+
+
+def search(artist="", title="", on_wait=None):
+    """Search LRCLIB more loosely, for choosing by hand. With only a title
+    (or only an artist), any matching field is searched. Returns a list of
+    results like find() gives, each with 'artist', 'title', 'album' and
+    'duration' too; results with lyrics come first."""
+    artist, title = (artist or "").strip(), (title or "").strip()
+    if not artist and not title:
+        return []
+    if artist and title:
+        found = _get("search", on_wait, artist_name=artist, track_name=title)
+    else:
+        found = _get("search", on_wait, q=artist or title)
+    results = []
+    for item in found or []:
+        result = _result(item)
+        result.update({
+            "artist": item.get("artistName") or "",
+            "title": item.get("trackName") or "",
+            "album": item.get("albumName") or "",
+            "duration": item.get("duration") or 0,
+        })
+        results.append(result)
+    results.sort(key=lambda r: (not (r["plain"] or r["synced"]),
+                                not r["synced"]))
+    return results
 
 
 # --------------------------------------------------------------------------

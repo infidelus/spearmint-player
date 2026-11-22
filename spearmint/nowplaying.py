@@ -68,7 +68,8 @@ class NowPlayingPage(Gtk.Box):
         self.spinner = Gtk.Spinner()
         bar.pack_start(self.spinner, False, False, 0)
         bar.pack_start(self.status, True, True, 0)
-        self.find_button = Gtk.Button.new_with_mnemonic("_Find Lyrics Online")
+        self.find_button = Gtk.Button.new_with_mnemonic(
+            "_Search for Lyrics…")
         self.find_button.connect("clicked",
                                  lambda *_: self.actions.find_lyrics())
         self.save_button = Gtk.Button.new_with_mnemonic("_Save to File")

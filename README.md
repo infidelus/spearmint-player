@@ -98,7 +98,11 @@ Working now:
   follow them; if you use other players that show the time stamps as
   text, switch this off in *Edit → Preferences → Tags & Covers* (or save
   them as `.lrc` files instead).
-  Lyrics can be corrected in *Edit Tags* on the Lyrics tab.
+  If a track is missed, right-click it and choose *Search for Lyrics…*
+  to search by hand: change the artist or title (lyrics are often listed
+  under the singer rather than the composer), preview the results and
+  pick the right one. Lyrics can also be corrected in *Edit Tags* on the
+  Lyrics tab.
 - **Now Playing**: a page with a large cover, the song details and its
   lyrics. Time-synced lyrics highlight the line being sung and scroll with
   the music. If the track has no lyrics, Spearmint looks for them and
@@ -206,6 +210,7 @@ it is rebuilt on the next scan.
 | `spearmint/extratags.py` | The extra MusicBrainz fields and how each format stores them |
 | `spearmint/lyrics.py` | Finding lyrics (LRCLIB), synced lyrics and storing them |
 | `spearmint/nowplaying.py` | The Now Playing page |
+| `spearmint/lyricssearch.py` | The Search for Lyrics window |
 | `spearmint/library.py` | The library database and folder scanner |
 | `spearmint/tags.py` | Reading and writing tags and cover art, using Mutagen |
 | `spearmint/playlists.py` | Loading and saving playlists |

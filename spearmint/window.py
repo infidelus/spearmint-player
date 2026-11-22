@@ -39,6 +39,7 @@ from spearmint.library import (UNKNOWN_ALBUM, Library,  # noqa: E402
                                Scanner)
 from spearmint.mpris import MprisService  # noqa: E402
 from spearmint.nowplaying import NowPlayingPage  # noqa: E402
+from spearmint.lyricssearch import LyricsSearchDialog  # noqa: E402
 from spearmint import lyrics  # noqa: E402
 from spearmint.lookupdialog import run_in_background  # noqa: E402
 from spearmint.musicbrainz import plain_punctuation  # noqa: E402
@@ -164,7 +165,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.stack.add_named(self._build_queue_page(), "queue")
         self.stack.add_named(self._build_playlist_page(), "playlist")
         self.now_playing = NowPlayingPage(types.SimpleNamespace(
-            find_lyrics=lambda: self._find_current_lyrics(),
+            find_lyrics=lambda: self.search_lyrics(
+                [track_to_row(self.current_track)]),
             save_lyrics=self._save_fetched_lyrics,
             edit_lyrics=self._edit_current_lyrics))
         self.stack.add_named(self.now_playing, "nowplaying")
@@ -1091,6 +1093,8 @@ class MainWindow(Gtk.ApplicationWindow):
                             lambda: self.set_cover_from_file(rows))
         self._add_menu_item(menu, "Find _Lyrics…",
                             lambda: self.find_lyrics(rows))
+        self._add_menu_item(menu, "Search for L_yrics…",
+                            lambda: self.search_lyrics(rows))
         self._add_menu_item(menu, "Open Containing _Folder",
                             lambda: self.open_folder(rows[0][COL_PATH]))
         if kind == "queue":
@@ -1485,6 +1489,25 @@ class MainWindow(Gtk.ApplicationWindow):
             return
         self._review_and_write(changes)
 
+    def search_lyrics(self, rows):
+        """Search for one track's lyrics by hand and pick the right ones."""
+        if not rows:
+            return
+        track = row_to_track(rows[0])
+        dialog = LyricsSearchDialog(self, track)
+        chosen = None
+        if dialog.run() == Gtk.ResponseType.OK:
+            chosen = self._tidy_found(dict(dialog.chosen)) \
+                if dialog.chosen else None
+        dialog.destroy()
+        if not chosen:
+            return
+        changes = self._lyrics_changes({track["path"]: chosen})
+        if not changes:
+            self.show_message("Those lyrics are already in the file.")
+            return
+        self._review_and_write(changes)
+
     def _edit_current_lyrics(self):
         if self.current_track:
             self.edit_tags([track_to_row(self.current_track)])
@@ -1563,7 +1586,9 @@ class MainWindow(Gtk.ApplicationWindow):
             if state["skipped"]:
                 summary.append(f"{state['skipped']:,} already had lyrics")
             if state["missing"]:
-                summary.append(f"{state['missing']:,} not found")
+                summary.append(f"{state['missing']:,} not found – right-click "
+                               f"one and choose Search for Lyrics… to "
+                               f"search by hand")
             self.show_message(", ".join(summary) + ".", seconds=10)
             changes = self._lyrics_changes(state["found"])
             if changes:
