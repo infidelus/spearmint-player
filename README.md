@@ -132,9 +132,6 @@ Working now:
   (with the cover) and has play/pause/next/previous buttons, and your
   keyboard's media keys work.
 
-Planned:
-
-
 ## Installing on Linux Mint
 
 Spearmint needs a few packages, most of which Mint already has installed:
