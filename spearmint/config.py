@@ -65,6 +65,7 @@ DEFAULTS = {
     "show_tray_icon": True,
     "minimise_to_tray": True,
     "close_to_tray": False,
+    "start_minimised": False,
     "backup_folder": "",          # empty means Documents/Spearmint Backups
     "backup_automatic": True,
     "backup_frequency": "weekly",  # daily, weekly or monthly

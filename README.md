@@ -118,7 +118,9 @@ Working now:
   to search by hand: change the artist or title (lyrics are often listed
   under the singer rather than the composer), preview the results and
   pick the right one. Lyrics can also be corrected in *Edit Tags* on the
-  Lyrics tab.
+  Lyrics tab, which has its own *Find Online* and *Search…* buttons for
+  looking one track's lyrics up without leaving the editor (they are
+  saved with the other tags when you click Save).
 - **Now Playing**: a page with a large cover, the song details and its
   lyrics. Time-synced lyrics highlight the line being sung and scroll with
   the music. If the track has no lyrics, Spearmint looks for them and
@@ -131,7 +133,10 @@ Working now:
   or pause, scroll over it to change the volume, and right-click for
   Play/Pause, Previous, Next, Show/Hide and Quit. Minimising hides the
   window in the tray; closing it can too, if you choose (*Edit →
-  Preferences → Playback*).
+  Preferences → Playback*). *Start minimised*, in the same place, starts
+  Spearmint hidden in the tray (or minimised on the panel if minimising
+  doesn't go to the tray). Opening music files with Spearmint still shows
+  the window.
 - **File manager and "Open With"**: after running `install.sh`,
   right-click music files, folders or playlists in Nemo for **Play with
   Spearmint**, **Add to Spearmint Queue** or **Play Next in Spearmint**

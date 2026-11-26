@@ -47,6 +47,7 @@ class SpearmintApp(Gtk.Application):
                          flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
         self.settings = None
         self.window = None
+        self._start_hidden = False
 
     def do_startup(self):
         Gtk.Application.do_startup(self)
@@ -66,6 +67,10 @@ class SpearmintApp(Gtk.Application):
             from spearmint.window import MainWindow
             self.window = MainWindow(self)
             self.window.connect("destroy", self._on_window_destroyed)
+            if self._start_hidden:
+                self._start_hidden = False
+                self.window.start_minimised()
+                return
         self.window.present()
 
     def _on_window_destroyed(self, _window):
@@ -98,6 +103,10 @@ class SpearmintApp(Gtk.Application):
 
         new_window = self.window is None
         if new_window:
+            # "Start minimised" applies to an ordinary start. When files
+            # are opened with Spearmint, its window is shown as usual.
+            self._start_hidden = not paths and \
+                bool(self.settings.get("start_minimised"))
             self.activate()
         if paths:
             self.window.open_paths(paths, mode)

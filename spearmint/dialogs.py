@@ -144,6 +144,10 @@ class PreferencesDialog(Gtk.Dialog):
                 check.set_sensitive(button.get_active())
         tray_check.connect("toggled", follow)
         follow(tray_check)
+        playback.pack_start(self._check(
+            "_Start minimised (in the tray if minimising hides the window "
+            "there, otherwise on the panel)", "start_minimised"),
+            False, False, 0)
 
         # Tags & Covers page
         covers = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)

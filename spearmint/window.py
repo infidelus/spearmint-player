@@ -760,6 +760,18 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def _save_window_state(self):
         s = self.settings
+        if self.get_realized():
+            self._save_layout()
+        s.set("volume", self.volume_scale.get_value())
+        s.set("shuffle", self.shuffle)
+        s.set("repeat", self.repeat_mode)
+        s.save()
+
+    def _save_layout(self):
+        """Remember the window's size, dividers and columns. Only once the
+        window has been on screen: if Spearmint started minimised in the
+        tray and was never opened, the saved layout is left as it was."""
+        s = self.settings
         maximised = self.is_maximized()
         s.set("window_maximised", maximised)
         if not maximised:
@@ -777,10 +789,6 @@ class MainWindow(Gtk.ApplicationWindow):
             if column.get_visible() and column.get_width() > 0:
                 browser[key] = column.get_width()
         s.set("browser_column_widths", browser)
-        s.set("volume", self.volume_scale.get_value())
-        s.set("shuffle", self.shuffle)
-        s.set("repeat", self.repeat_mode)
-        s.save()
 
     def _on_delete(self, *_args):
         self._closed = True             # stops the timers
@@ -804,6 +812,15 @@ class MainWindow(Gtk.ApplicationWindow):
         if self.tray:
             self.tray.remove()
         self.destroy()
+
+    def start_minimised(self):
+        """Start without showing the window: hidden in the tray if
+        minimising goes there, otherwise minimised on the panel."""
+        if self.tray and self.settings.get("minimise_to_tray"):
+            self._update_tray()
+        else:
+            self.iconify()               # allowed before the window shows
+            self.show()
 
     def present_window(self):
         self.deiconify()
@@ -1501,7 +1518,8 @@ class MainWindow(Gtk.ApplicationWindow):
             if editor is None:
                 editor = TagEditorDialog(parent or self, originals,
                                          self.library.genres(),
-                                         position=position)
+                                         position=position,
+                                         settings=self.settings)
             else:
                 editor.load(originals, position, editor.current_tab)
             move = self._run_tag_editor(editor, originals)

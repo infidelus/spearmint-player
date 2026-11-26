@@ -41,12 +41,19 @@ class TagEditorDialog(Gtk.Dialog):
     'position' (index, total) adds Previous and Next buttons for moving
     through a list one track at a time; the editor then answers
     RESPONSE_PREVIOUS or RESPONSE_NEXT. 'tab' is the tab to start on.
+
+    'settings' (Spearmint's settings) lets the Lyrics tab look lyrics up
+    online, saving them the way the Preferences say.
     """
 
-    def __init__(self, parent, originals, genres=(), position=None, tab=0):
+    def __init__(self, parent, originals, genres=(), position=None, tab=0,
+                 settings=None):
         super().__init__(title="Edit Tags", transient_for=parent, modal=True)
         self.genres = genres
+        self.settings = settings
         self.position = None
+        self.found_lrc = None
+        self._lyrics_generation = 0
         self.set_default_size(640, -1)
         self.add_buttons("_Cancel", Gtk.ResponseType.CANCEL,
                          "_Save…", Gtk.ResponseType.OK)
@@ -75,6 +82,8 @@ class TagEditorDialog(Gtk.Dialog):
         self.edited = set()          # fields the user has typed in
         self.mixed = set()           # fields whose values differ
         self.auto_number = False
+        self.found_lrc = None        # synced lyrics for a .lrc file
+        self._lyrics_generation += 1  # ignore a lookup for another track
 
         # What is being edited
         heading = Gtk.Label(xalign=0)
@@ -176,6 +185,8 @@ class TagEditorDialog(Gtk.Dialog):
             xalign=0, wrap=True)
         note.get_style_context().add_class("dim-label")
         lyrics_page.pack_start(note, False, False, 0)
+        if count == 1 and self.settings is not None:
+            lyrics_page.pack_start(self._lyrics_buttons(), False, False, 0)
 
         from spearmint.extratags import GROUPS, MULTI_VALUED
         for title, fields in GROUPS:
@@ -216,6 +227,114 @@ class TagEditorDialog(Gtk.Dialog):
             if field not in self.mixed:
                 self.entries[field].grab_focus()
                 break
+
+    # ---- looking lyrics up ----------------------------------------------
+
+    def _lyrics_buttons(self):
+        """Find Online and Search… buttons, with a line for progress."""
+        row = Gtk.Box(spacing=6)
+        find = Gtk.Button.new_with_mnemonic("_Find Online")
+        find.set_tooltip_text(
+            "Look the lyrics up on lrclib.net, using the artist, title and "
+            "album on the Main tab")
+        find.connect("clicked", lambda *_: self._find_lyrics())
+        search = Gtk.Button.new_with_mnemonic("Searc_h…")
+        search.set_tooltip_text(
+            "Search for the lyrics by hand and choose the right ones (for "
+            "when Find Online finds nothing, or the wrong song)")
+        search.connect("clicked", lambda *_: self._search_lyrics())
+        self.lyrics_spinner = Gtk.Spinner()
+        self.lyrics_status = Gtk.Label(xalign=0, wrap=True)
+        self.lyrics_status.get_style_context().add_class("dim-label")
+        row.pack_start(find, False, False, 0)
+        row.pack_start(search, False, False, 0)
+        row.pack_start(self.lyrics_spinner, False, False, 0)
+        row.pack_start(self.lyrics_status, True, True, 0)
+        self.lyrics_find_button = find
+        return row
+
+    def _track_for_lyrics(self):
+        """The track as it stands in the editor (the artist or title may
+        just have been corrected), with its length from the file."""
+        path = self.originals[0][0]
+        try:
+            duration = tags.read_tags(path).get("duration") or 0
+        except Exception:                 # the length only helps matching
+            duration = 0
+
+        def text(field):
+            return self.entries[field].get_text().strip()
+        return {"path": path, "artist": text("artist"),
+                "title": text("title"), "album": text("album"),
+                "duration": duration}
+
+    def _find_lyrics(self):
+        from spearmint import lyrics
+        from spearmint.lookupdialog import run_in_background
+        track = self._track_for_lyrics()
+        if not track["artist"] or not track["title"]:
+            self.lyrics_status.set_text(
+                "The track needs an artist and a title (on the Main tab) "
+                "to look its lyrics up.")
+            return
+        generation = self._lyrics_generation
+        self.lyrics_find_button.set_sensitive(False)
+        self.lyrics_spinner.start()
+        self.lyrics_status.set_text("Looking for lyrics online…")
+
+        def on_wait(seconds):
+            GLib.idle_add(lambda: (self.lyrics_status.set_text(
+                f"The lyrics service is busy – trying again in "
+                f"{seconds:.0f} seconds…"), False)[1])
+
+        def done(found, error):
+            if generation != self._lyrics_generation:
+                return                    # moved on to another track
+            self.lyrics_find_button.set_sensitive(True)
+            self.lyrics_spinner.stop()
+            if error:
+                self.lyrics_status.set_text(error)
+            elif not found or not (found["plain"] or found["synced"]):
+                self.lyrics_status.set_text(
+                    "This seems to be an instrumental." if found else
+                    "No lyrics found. Try Search… with a different artist "
+                    "or title.")
+            else:
+                self._use_lyrics(found)
+
+        run_in_background(lambda: lyrics.find(
+            track["artist"], track["title"], track["album"],
+            track["duration"], on_wait=on_wait), done)
+
+    def _search_lyrics(self):
+        from spearmint.lyricssearch import LyricsSearchDialog
+        dialog = LyricsSearchDialog(self, self._track_for_lyrics())
+        chosen = None
+        if dialog.run() == Gtk.ResponseType.OK and dialog.chosen:
+            chosen = dict(dialog.chosen)
+        dialog.destroy()
+        if chosen:
+            self._use_lyrics(chosen)
+
+    def _use_lyrics(self, found):
+        """Put lyrics that were found into the box, in the form the
+        Preferences ask for. They are saved, like any other change, when
+        you click Save."""
+        from spearmint import lyrics
+        from spearmint.musicbrainz import plain_punctuation
+        plain, synced = found["plain"] or "", found["synced"] or ""
+        if self.settings.get("mb_plain_punctuation"):
+            plain, synced = plain_punctuation(plain), plain_punctuation(synced)
+        if synced and self.settings.get("lyrics_embed_synced"):
+            text = synced
+        else:
+            text = plain or lyrics.to_plain(synced)
+        self.entries["lyrics"].set_text(text)
+        self.found_lrc = synced if synced and \
+            self.settings.get("lyrics_save_lrc") else None
+        kind = "Time-synced lyrics" if text == synced else "Lyrics"
+        self.lyrics_status.set_text(
+            f"{kind} found. Check them, then click Save to keep them.")
 
     # ---- moving through a list ------------------------------------------
 
@@ -333,6 +452,15 @@ class TagEditorDialog(Gtk.Dialog):
             }
             if differences:
                 result[path] = differences
+        if self.found_lrc:
+            # Synced lyrics found on the Lyrics tab, also saved as a .lrc
+            # file beside the track (if the Preferences say so).
+            from spearmint import lyrics
+            path = self.originals[0][0]
+            old = lyrics.read_lrc_file(path)
+            if self.found_lrc != old:
+                result[lyrics.lrc_path(path)] = {
+                    "lrc_file": (old, self.found_lrc)}
         return result
 
 
