@@ -8,7 +8,8 @@ Some music can be left out:
 
 * Christmas music, found by words in a track's title, album or genre
   ("Christmas", "Jingle", "Silent Night" and so on). This can be allowed
-  back in during December.
+  back in during December. Tracks the words catch by mistake (a B-side
+  on a Christmas single, say) can be marked as not Christmas music.
 * Artists, albums, tracks and folders you choose (right-click them and
   choose "Leave Out of Random Mix").
 """
@@ -82,20 +83,25 @@ class Exclusions:
     mix_skip_christmas      leave out Christmas music
     mix_christmas_december  ...except in December
     mix_christmas_words     the words that mark it
+    mix_not_christmas       paths of tracks the words catch by mistake
     mix_excluded            a list of {"kind": "artist" | "album" |
                             "track" | "folder", ...} always left out
+
+    'any_month' ignores "except in December", for listing what would be
+    left out the rest of the year.
     """
 
-    def __init__(self, settings, today=None):
+    def __init__(self, settings, today=None, any_month=False):
         today = today or datetime.date.today()
         skip = bool(settings.get("mix_skip_christmas"))
-        if skip and settings.get("mix_christmas_december") and \
-                today.month == 12:
+        if skip and not any_month and \
+                settings.get("mix_christmas_december") and today.month == 12:
             skip = False
         words = settings.get("mix_christmas_words")
         if words is None:
             words = CHRISTMAS_WORDS
         self.christmas = words_pattern(words) if skip else None
+        self.not_christmas = set(settings.get("mix_not_christmas") or [])
         self.artists, self.albums = set(), set()
         self.paths, self.folders = set(), []
         for item in settings.get("mix_excluded") or []:
@@ -121,11 +127,17 @@ class Exclusions:
             return "Chosen"
         if self.albums and (artist, _key(track.get("album"))) in self.albums:
             return "Chosen"
-        if self.christmas is not None:
-            for field in ("title", "album", "genre"):
-                if self.christmas.search(track.get(field) or ""):
-                    return "Christmas"
+        if self.sounds_like_christmas(track):
+            return "Kept" if track["path"] in self.not_christmas \
+                else "Christmas"
         return None
+
+    def sounds_like_christmas(self, track):
+        """True if the Christmas words are in the title, album or genre."""
+        if self.christmas is None:
+            return False
+        return any(self.christmas.search(track.get(field) or "")
+                   for field in ("title", "album", "genre"))
 
 
 def _key(text):
@@ -136,15 +148,35 @@ def all_tracks(library):
     return [row_to_track(row) for row in library.db.execute(TRACK_SELECT)]
 
 
+def is_left_out(reason):
+    """reason() also reports "Kept": Christmas words, but marked as not
+    Christmas music, so it stays in the mix."""
+    return reason in ("Chosen", "Christmas")
+
+
 def left_out(library, settings):
-    """Every track the mix would leave out, as (track, reason)."""
-    exclusions = Exclusions(settings)
+    """Every track the Christmas words catch, or that you chose to leave
+    out, as (track, reason). Listed whatever the month, so the list can be
+    checked before December too."""
+    exclusions = Exclusions(settings, any_month=True)
     result = []
     for track in all_tracks(library):
         reason = exclusions.reason(track)
         if reason:
             result.append((track, reason))
     return result
+
+
+def follow_moved_files(settings, map_path):
+    """Keep track choices pointing at files that have been renamed."""
+    excluded = []
+    for item in settings.get("mix_excluded") or []:
+        if item.get("kind") == "track":
+            item = dict(item, path=map_path(item["path"]))
+        excluded.append(item)
+    settings.set("mix_excluded", excluded)
+    settings.set("mix_not_christmas", [
+        map_path(path) for path in settings.get("mix_not_christmas") or []])
 
 
 class RandomMix:
@@ -161,7 +193,8 @@ class RandomMix:
         """(tracks the mix can choose from, tracks in the library)."""
         exclusions = Exclusions(self.settings)
         tracks = all_tracks(self.library)
-        allowed = sum(1 for t in tracks if not exclusions.reason(t))
+        allowed = sum(1 for t in tracks
+                      if not is_left_out(exclusions.reason(t)))
         return allowed, len(tracks)
 
     def choose(self, count, avoid=(), last_artist=None):
@@ -172,7 +205,7 @@ class RandomMix:
         avoid = set(avoid)
         candidates = [t for t in all_tracks(self.library)
                       if t["path"] not in avoid and
-                      not exclusions.reason(t)]
+                      not is_left_out(exclusions.reason(t))]
         if not candidates:
             return []
         # Keep away from recently chosen tracks while there are enough

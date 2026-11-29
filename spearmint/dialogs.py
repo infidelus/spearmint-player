@@ -475,8 +475,8 @@ class PreferencesDialog(Gtk.Dialog):
         status_row.set_margin_top(6)
         status = Gtk.Label(xalign=0, wrap=True)
         show_button = Gtk.Button.new_with_mnemonic("_Show Left-Out Tracks…")
-        show_button.connect("clicked", lambda *_: LeftOutDialog(
-            self, window.library, settings).run_and_close())
+        show_button.connect("clicked", lambda *_: (LeftOutDialog(
+            self, window.library, settings).run_and_close(), recount()))
         status_row.pack_start(status, True, True, 0)
         status_row.pack_start(show_button, False, False, 0)
         page.pack_start(status_row, False, False, 0)
@@ -495,7 +495,7 @@ class PreferencesDialog(Gtk.Dialog):
                     f"Random Mix chooses from {allowed:,} of your {total:,} "
                     f"tracks ({left:,} left out)." if total else
                     "Your library is empty.")
-                show_button.set_sensitive(left > 0)
+                show_button.set_sensitive(total > 0)
                 return False
             pending["id"] = GLib.timeout_add(400, count)
 
@@ -554,14 +554,15 @@ class PreferencesDialog(Gtk.Dialog):
 
 
 class LeftOutDialog(Gtk.Dialog):
-    """Lists the tracks Random Mix leaves out, and why, so you can check
-    the Christmas words are not catching anything they should not."""
+    """Lists the tracks Random Mix leaves out, and why. Untick a track the
+    Christmas words have caught by mistake to keep it in the mix."""
 
     def __init__(self, parent, library, settings):
         from spearmint import randommix
         super().__init__(title="Left Out of Random Mix",
                          transient_for=parent, modal=True)
-        self.set_default_size(860, 520)
+        self.settings = settings
+        self.set_default_size(900, 540)
         self.add_button("_Close", Gtk.ResponseType.CLOSE)
         box = self.get_content_area()
         box.set_border_width(12)
@@ -569,28 +570,34 @@ class LeftOutDialog(Gtk.Dialog):
         found = randommix.left_out(library, settings)
         # Christmas music first: that is what is worth checking.
         found.sort(key=lambda pair: (
-            pair[1] != "Christmas", (pair[0].get("albumartist") or pair[0].get("artist")
-                      or "").casefold(), (pair[0].get("album") or
-                                          "").casefold(),
+            pair[1] == "Chosen", (pair[0].get("albumartist") or
+                                  pair[0].get("artist") or "").casefold(),
+            (pair[0].get("album") or "").casefold(),
             pair[0].get("discnumber") or 0, pair[0].get("tracknumber") or 0))
-        note = Gtk.Label(xalign=0, wrap=True)
-        christmas = sum(1 for _t, why in found if why == "Christmas")
-        note.set_text(
-            f"{len(found):,} tracks are left out: {christmas:,} as "
-            f"Christmas music and {len(found) - christmas:,} that you "
-            f"chose. If a track here is not Christmas music, take the word "
-            f"that caught it off the list, or check its tags.")
-        box.pack_start(note, False, False, 0)
-        store = Gtk.ListStore(str, str, str, str)
+        self.note = Gtk.Label(xalign=0, wrap=True)
+        box.pack_start(self.note, False, False, 0)
+        hint = Gtk.Label(
+            label="Untick a track that is not Christmas music to keep it in "
+                  "the mix. Tracks you chose to leave out are managed in "
+                  "Preferences.", xalign=0, wrap=True)
+        hint.get_style_context().add_class("dim-label")
+        box.pack_start(hint, False, False, 0)
+
+        # left out?, can be changed?, title, artist, album, why, path
+        self.store = Gtk.ListStore(bool, bool, str, str, str, str, str)
         for track, why in found:
-            store.append([track.get("title") or "", track.get("artist") or "",
-                          track.get("album") or "",
-                          "Christmas music" if why == "Christmas"
-                          else "Chosen by you"])
-        view = Gtk.TreeView(model=store)
+            self.store.append([
+                why != "Kept", why != "Chosen",
+                track.get("title") or "", track.get("artist") or "",
+                track.get("album") or "", self._why(why), track["path"]])
+        view = Gtk.TreeView(model=self.store)
+        toggle = Gtk.CellRendererToggle()
+        toggle.connect("toggled", self._on_toggled)
+        view.append_column(Gtk.TreeViewColumn(
+            "Leave Out", toggle, active=0, activatable=1, sensitive=1))
         for index, (heading, width) in enumerate((
-                ("Title", 260), ("Artist", 180), ("Album", 220),
-                ("Why", 120))):
+                ("Title", 250), ("Artist", 160), ("Album", 200),
+                ("Why", 150)), start=2):
             renderer = Gtk.CellRendererText(ellipsize=3)   # at the end
             column = Gtk.TreeViewColumn(heading, renderer, text=index)
             column.set_sizing(Gtk.TreeViewColumnSizing.FIXED)
@@ -601,7 +608,43 @@ class LeftOutDialog(Gtk.Dialog):
         scroller = Gtk.ScrolledWindow(shadow_type=Gtk.ShadowType.IN)
         scroller.add(view)
         box.pack_start(scroller, True, True, 0)
+        self._update_note()
         self.show_all()
+
+    @staticmethod
+    def _why(reason):
+        return {"Christmas": "Christmas music",
+                "Kept": "Not Christmas music",
+                "Chosen": "Chosen by you"}[reason]
+
+    def _on_toggled(self, _renderer, path_text):
+        row = self.store[Gtk.TreePath(path_text)]
+        row[0] = not row[0]
+        row[5] = self._why("Christmas" if row[0] else "Kept")
+        kept = set(self.settings.get("mix_not_christmas") or [])
+        if row[0]:
+            kept.discard(row[6])
+        else:
+            kept.add(row[6])
+        self.settings.set("mix_not_christmas", sorted(kept))
+        self._update_note()
+
+    def _update_note(self):
+        rows = list(self.store)
+        christmas = sum(1 for r in rows if r[1] and r[0])
+        kept = sum(1 for r in rows if r[1] and not r[0])
+        chosen = sum(1 for r in rows if not r[1])
+        text = (f"{christmas + chosen:,} tracks are left out: "
+                f"{christmas:,} as Christmas music and {chosen:,} that you "
+                f"chose.")
+        if kept:
+            text += (f" {kept:,} caught by the Christmas words "
+                     f"{'is' if kept == 1 else 'are'} marked as not "
+                     f"Christmas music, and "
+                     f"{'stays' if kept == 1 else 'stay'} in the mix.")
+        if self.settings.get("mix_christmas_december"):
+            text += " (In December, Christmas music is played as usual.)"
+        self.note.set_text(text)
 
     def run_and_close(self):
         self.run()

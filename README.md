@@ -42,7 +42,9 @@ Working now:
     "Jingle" or "Silent Night" in a track's title, album or genre. You can
     change the words, and choose to let Christmas music back in during
     December. *Show Left-Out Tracks…* lists what is being left out, so
-    you can check nothing has been caught by mistake.
+    you can check nothing has been caught by mistake: untick a track that
+    isn't Christmas music (a B-side on a Christmas single, say) and it
+    stays in the mix.
   - **Artists, albums and tracks you choose**: right-click them and choose
     *Leave Out of Random Mix*. Whole folders can be added in the
     Preferences.

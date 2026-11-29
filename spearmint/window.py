@@ -1521,6 +1521,9 @@ class MainWindow(Gtk.ApplicationWindow):
             # sure Spearmint knows its new name.
             self.player.current_path = renamer.map_path(
                 self.player.current_path, moved)
+        randommix.follow_moved_files(
+            self.settings, lambda path: renamer.map_path(path, moved))
+        self.settings.save()
         self._refresh_library()
         if self._current_playlist:
             self._open_playlist(self._current_playlist)
@@ -2342,7 +2345,8 @@ class MainWindow(Gtk.ApplicationWindow):
         current = self._current_index()
         start = current + 1 if current is not None else 0
         doomed = [store[i].iter for i in range(start, len(store))
-                  if exclusions.reason(row_to_track(store[i]))]
+                  if randommix.is_left_out(
+                      exclusions.reason(row_to_track(store[i])))]
         if doomed:
             with self._queue_batch():
                 for it in doomed:
