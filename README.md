@@ -31,6 +31,21 @@ Working now:
   the playing track stays in view (unless you have scrolled elsewhere to
   look at something). *View → Show Playing Track* (Ctrl+J), or clicking the
   track title in the player bar, jumps to it and selects it.
+- **Random Mix**: *Playback → Random Mix* (Ctrl+R), or the *Random Mix*
+  button on the Play Queue page, fills the queue with random tracks from
+  your library and keeps adding more as you get near the end, so the music
+  never runs out. Tracks played a while ago are tidied away from the top
+  of the queue. Starting a mix keeps the track that is playing and
+  replaces the rest of the queue; playing an album or playlist ends the
+  mix. Some music can be left out (*Edit → Preferences → Random Mix*):
+  - **Christmas music**, recognised by words such as "Christmas",
+    "Jingle" or "Silent Night" in a track's title, album or genre. You can
+    change the words, and choose to let Christmas music back in during
+    December. *Show Left-Out Tracks…* lists what is being left out, so
+    you can check nothing has been caught by mistake.
+  - **Artists, albums and tracks you choose**: right-click them and choose
+    *Leave Out of Random Mix*. Whole folders can be added in the
+    Preferences.
 - **Playlists**: create, rename and delete them, and add tracks from the
   right-click menu. They are saved as ordinary `.m3u8` files.
 - **Track list columns**: track number, title, artist, album, year, genre,
@@ -212,6 +227,7 @@ You can add more folders in *Edit → Preferences*.
 | Alt+Shift+Right | Fast-forward 10 seconds |
 | Alt+Shift+Left | Rewind 10 seconds |
 | Ctrl+U | Shuffle on/off |
+| Ctrl+R | Random Mix on/off |
 | Ctrl+E | Equaliser |
 | Ctrl+F | Search the library |
 | Ctrl+J | Show the playing track in the list |
@@ -265,6 +281,7 @@ it is rebuilt on the next scan.
 | `spearmint/mpris.py` | Talking to the Cinnamon sound applet and media keys |
 | `spearmint/notifications.py` | "Now playing" desktop notifications |
 | `spearmint/tray.py` | The icon in the system tray |
+| `spearmint/randommix.py` | Random Mix: choosing tracks, and what is left out |
 | `spearmint/backup.py` | Backing up and restoring Spearmint's data |
 | `spearmint/widgets.py` | The track list and cover view |
 | `spearmint/dialogs.py` | Preferences and other dialogue boxes |

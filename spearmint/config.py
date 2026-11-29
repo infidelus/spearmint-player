@@ -66,6 +66,11 @@ DEFAULTS = {
     "minimise_to_tray": True,
     "close_to_tray": False,
     "start_minimised": False,
+    "random_mix": False,
+    "mix_skip_christmas": True,
+    "mix_christmas_december": True,
+    "mix_christmas_words": None,  # None means randommix.CHRISTMAS_WORDS
+    "mix_excluded": [],
     "backup_folder": "",          # empty means Documents/Spearmint Backups
     "backup_automatic": True,
     "backup_frequency": "weekly",  # daily, weekly or monthly

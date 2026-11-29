@@ -230,6 +230,9 @@ class PreferencesDialog(Gtk.Dialog):
                  "that already have them", "lyrics_only_missing")):
             covers.pack_start(self._check(label, key), False, False, 0)
 
+        if getattr(parent, "library", None) is not None:
+            notebook.append_page(self._mix_page(parent),
+                                 Gtk.Label(label="Random Mix"))
         notebook.append_page(self._backup_page(parent),
                              Gtk.Label(label="Backup"))
 
@@ -340,6 +343,165 @@ class PreferencesDialog(Gtk.Dialog):
         page.pack_start(buttons, False, False, 0)
         return page
 
+    def _mix_page(self, window):
+        """What Random Mix leaves out: Christmas music, and artists,
+        albums, tracks and folders you choose."""
+        from spearmint import randommix
+        settings = self.settings
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        page.set_border_width(12)
+        about = Gtk.Label(
+            label="Playback → Random Mix (Ctrl+R) fills the queue with random "
+                  "tracks from your library, and keeps adding more as you go.",
+            xalign=0, wrap=True)
+        about.get_style_context().add_class("dim-label")
+        page.pack_start(about, False, False, 0)
+
+        heading = Gtk.Label(xalign=0)
+        heading.set_markup("<b>Christmas music</b>")
+        heading.set_margin_top(6)
+        page.pack_start(heading, False, False, 0)
+        skip = self._check("Leave out _Christmas music", "mix_skip_christmas")
+        december = self._check("…but play it in _December",
+                               "mix_christmas_december")
+        december.set_margin_start(24)
+        page.pack_start(skip, False, False, 0)
+        page.pack_start(december, False, False, 0)
+        words_label = Gtk.Label(
+            label="Christmas music is recognised by these words in a "
+                  "track's title, album or genre (whole words, separated by "
+                  "commas). Giving your Christmas albums the genre "
+                  "“Christmas” catches every track on them.",
+            xalign=0, wrap=True)
+        words_label.set_margin_start(24)
+        page.pack_start(words_label, False, False, 0)
+        words_view = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD)
+        words_view.set_left_margin(6)
+        words_view.set_right_margin(6)
+        stored = settings.get("mix_christmas_words")
+        words_view.get_buffer().set_text(", ".join(
+            randommix.CHRISTMAS_WORDS if stored is None else stored))
+        words_scroller = Gtk.ScrolledWindow(shadow_type=Gtk.ShadowType.IN)
+        words_scroller.set_size_request(-1, 64)
+        words_scroller.add(words_view)
+        reset_words = Gtk.Button.new_with_mnemonic("Default _Words")
+        reset_words.set_tooltip_text("Go back to Spearmint's own list")
+        reset_words.set_valign(Gtk.Align.START)
+        words_row = Gtk.Box(spacing=6)
+        words_row.set_margin_start(24)
+        words_row.pack_start(words_scroller, True, True, 0)
+        words_row.pack_start(reset_words, False, False, 0)
+        page.pack_start(words_row, False, False, 0)
+
+        def words_changed(buffer):
+            text = buffer.get_text(buffer.get_start_iter(),
+                                   buffer.get_end_iter(), False)
+            words = randommix.parse_words(text)
+            settings.set("mix_christmas_words",
+                         None if words == randommix.CHRISTMAS_WORDS
+                         else words)
+            recount()
+        words_view.get_buffer().connect("changed", words_changed)
+        reset_words.connect("clicked", lambda *_: words_view.get_buffer()
+                            .set_text(", ".join(randommix.CHRISTMAS_WORDS)))
+
+        def follow(*_args):
+            december.set_sensitive(skip.get_active())
+            words_label.set_sensitive(skip.get_active())
+            words_row.set_sensitive(skip.get_active())
+        skip.connect("toggled", follow)
+        skip.connect("toggled", lambda *_: recount())
+        december.connect("toggled", lambda *_: recount())
+        follow()
+
+        heading = Gtk.Label(xalign=0)
+        heading.set_markup("<b>Always left out</b>")
+        heading.set_margin_top(12)
+        page.pack_start(heading, False, False, 0)
+        hint = Gtk.Label(
+            label="To add an artist, album or track, right-click it and "
+                  "choose Leave Out of Random Mix.",
+            xalign=0, wrap=True)
+        hint.get_style_context().add_class("dim-label")
+        page.pack_start(hint, False, False, 0)
+        store = Gtk.ListStore(str, object)
+        view = Gtk.TreeView(model=store, headers_visible=False)
+        view.append_column(Gtk.TreeViewColumn(
+            "", Gtk.CellRendererText(), text=0))
+        view.get_selection().set_mode(Gtk.SelectionMode.MULTIPLE)
+        scroller = Gtk.ScrolledWindow(shadow_type=Gtk.ShadowType.IN)
+        scroller.set_size_request(-1, 110)
+        scroller.add(view)
+        page.pack_start(scroller, True, True, 0)
+
+        def fill():
+            store.clear()
+            for item in settings.get("mix_excluded") or []:
+                store.append([randommix.describe_exclusion(item), item])
+            recount()
+
+        def add_folder(_button):
+            path = choose_folder(self, "Choose a Folder to Leave Out")
+            if path:
+                items = list(settings.get("mix_excluded") or [])
+                item = {"kind": "folder", "path": path}
+                if item not in items:
+                    items.append(item)
+                settings.set("mix_excluded", items)
+                fill()
+
+        def remove(_button):
+            model, paths = view.get_selection().get_selected_rows()
+            going = [model[path][1] for path in paths]
+            settings.set("mix_excluded", [
+                item for item in settings.get("mix_excluded") or []
+                if item not in going])
+            fill()
+
+        buttons = Gtk.Box(spacing=6)
+        add_button = Gtk.Button.new_with_mnemonic("_Add Folder…")
+        add_button.connect("clicked", add_folder)
+        remove_button = Gtk.Button.new_with_mnemonic("_Remove")
+        remove_button.connect("clicked", remove)
+        remove_button.set_sensitive(False)
+        view.get_selection().connect(
+            "changed", lambda selection: remove_button.set_sensitive(
+                selection.count_selected_rows() > 0))
+        buttons.pack_start(add_button, False, False, 0)
+        buttons.pack_start(remove_button, False, False, 0)
+        page.pack_start(buttons, False, False, 0)
+
+        status_row = Gtk.Box(spacing=6)
+        status_row.set_margin_top(6)
+        status = Gtk.Label(xalign=0, wrap=True)
+        show_button = Gtk.Button.new_with_mnemonic("_Show Left-Out Tracks…")
+        show_button.connect("clicked", lambda *_: LeftOutDialog(
+            self, window.library, settings).run_and_close())
+        status_row.pack_start(status, True, True, 0)
+        status_row.pack_start(show_button, False, False, 0)
+        page.pack_start(status_row, False, False, 0)
+        pending = {"id": 0}
+
+        def recount():
+            # Wait for typing to pause before counting.
+            if pending["id"]:
+                GLib.source_remove(pending["id"])
+
+            def count():
+                pending["id"] = 0
+                allowed, total = window.random_mix.counts()
+                left = total - allowed
+                status.set_text(
+                    f"Random Mix chooses from {allowed:,} of your {total:,} "
+                    f"tracks ({left:,} left out)." if total else
+                    "Your library is empty.")
+                show_button.set_sensitive(left > 0)
+                return False
+            pending["id"] = GLib.timeout_add(400, count)
+
+        fill()
+        return page
+
     def _mb_fields(self):
         """Tick boxes for each extra field MusicBrainz can fill in."""
         from spearmint.extratags import DEFAULT_OFF, FIELD_LABELS, GROUPS
@@ -389,3 +551,58 @@ class PreferencesDialog(Gtk.Dialog):
 
     def changed(self):
         return self.folders != list(self.settings.get("music_folders") or [])
+
+
+class LeftOutDialog(Gtk.Dialog):
+    """Lists the tracks Random Mix leaves out, and why, so you can check
+    the Christmas words are not catching anything they should not."""
+
+    def __init__(self, parent, library, settings):
+        from spearmint import randommix
+        super().__init__(title="Left Out of Random Mix",
+                         transient_for=parent, modal=True)
+        self.set_default_size(860, 520)
+        self.add_button("_Close", Gtk.ResponseType.CLOSE)
+        box = self.get_content_area()
+        box.set_border_width(12)
+        box.set_spacing(6)
+        found = randommix.left_out(library, settings)
+        # Christmas music first: that is what is worth checking.
+        found.sort(key=lambda pair: (
+            pair[1] != "Christmas", (pair[0].get("albumartist") or pair[0].get("artist")
+                      or "").casefold(), (pair[0].get("album") or
+                                          "").casefold(),
+            pair[0].get("discnumber") or 0, pair[0].get("tracknumber") or 0))
+        note = Gtk.Label(xalign=0, wrap=True)
+        christmas = sum(1 for _t, why in found if why == "Christmas")
+        note.set_text(
+            f"{len(found):,} tracks are left out: {christmas:,} as "
+            f"Christmas music and {len(found) - christmas:,} that you "
+            f"chose. If a track here is not Christmas music, take the word "
+            f"that caught it off the list, or check its tags.")
+        box.pack_start(note, False, False, 0)
+        store = Gtk.ListStore(str, str, str, str)
+        for track, why in found:
+            store.append([track.get("title") or "", track.get("artist") or "",
+                          track.get("album") or "",
+                          "Christmas music" if why == "Christmas"
+                          else "Chosen by you"])
+        view = Gtk.TreeView(model=store)
+        for index, (heading, width) in enumerate((
+                ("Title", 260), ("Artist", 180), ("Album", 220),
+                ("Why", 120))):
+            renderer = Gtk.CellRendererText(ellipsize=3)   # at the end
+            column = Gtk.TreeViewColumn(heading, renderer, text=index)
+            column.set_sizing(Gtk.TreeViewColumnSizing.FIXED)
+            column.set_fixed_width(width)
+            column.set_resizable(True)
+            column.set_sort_column_id(index)
+            view.append_column(column)
+        scroller = Gtk.ScrolledWindow(shadow_type=Gtk.ShadowType.IN)
+        scroller.add(view)
+        box.pack_start(scroller, True, True, 0)
+        self.show_all()
+
+    def run_and_close(self):
+        self.run()
+        self.destroy()

@@ -46,10 +46,12 @@ from spearmint.lookupdialog import run_in_background  # noqa: E402
 from spearmint.musicbrainz import plain_punctuation  # noqa: E402
 from spearmint.notifications import Notifier  # noqa: E402
 from spearmint.player import Player  # noqa: E402
+from spearmint import randommix  # noqa: E402
 from spearmint.tageditor import (RESPONSE_NEXT,  # noqa: E402
                                  RESPONSE_PREVIOUS, ReviewDialog,
                                  TagEditorDialog)
-from spearmint.widgets import (ALL_COLUMNS, COL_DURATION, COL_ICON, COL_PATH,  # noqa
+from spearmint.widgets import (ALL_COLUMNS, COL_ARTIST,  # noqa: E402
+                               COL_DURATION, COL_ICON, COL_PATH,
                                COL_PLAYED, COL_UID, ICON_PAUSED,
                                ICON_PLAYING, fill_store,
                                keep_columns_in_view,
@@ -91,6 +93,9 @@ class MainWindow(Gtk.ApplicationWindow):
         self._shuffle_history = []
         self._resume_position = 0
         self._failed_in_a_row = 0
+        self.random_mix = randommix.RandomMix(self.library, self.settings)
+        self.mix_on = bool(self.settings.get("random_mix"))
+        self._mix_timeout = 0
 
         # Interface state
         self._artist = None
@@ -141,6 +146,9 @@ class MainWindow(Gtk.ApplicationWindow):
         self.connect("key-press-event", self._on_key_press)
 
         self._load_queue()
+        self._show_mix_state()
+        if self.mix_on:
+            self._schedule_mix_top_up()
         self._refresh_sidebar_playlists()
         self._refresh_library()
         self._update_library_page()
@@ -295,6 +303,16 @@ class MainWindow(Gtk.ApplicationWindow):
             repeat_menu.append(item)
             self.repeat_menu_items[mode] = item
         play_menu.append(repeat_item)
+        self.mix_menu_item = Gtk.CheckMenuItem.new_with_mnemonic(
+            "Random _Mix")
+        self.mix_menu_item.set_active(self.mix_on)
+        self.mix_menu_item.connect(
+            "toggled", lambda item: self._syncing or
+            self.set_random_mix(item.get_active()))
+        key, mods = Gtk.accelerator_parse("<Control>r")
+        self.mix_menu_item.add_accelerator(
+            "activate", self.accel_group, key, mods, Gtk.AccelFlags.VISIBLE)
+        play_menu.append(self.mix_menu_item)
         play_menu.append(Gtk.SeparatorMenuItem())
         self._menu_item(play_menu, "_Equaliser…", self.show_equaliser,
                         "<Control>e")
@@ -686,13 +704,23 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def _build_queue_page(self):
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        title = Gtk.Label()
-        title.set_markup("<b>Play Queue</b>")
-        page.pack_start(self._page_header(title, (
+        self.queue_title = Gtk.Label()
+        self.queue_title.set_markup("<b>Play Queue</b>")
+        header = self._page_header(self.queue_title, (
             ("_Save as Playlist…", "Save the queue as a new playlist",
              self.save_queue_as_playlist),
             ("_Clear", "Remove everything from the queue", self.clear_queue),
-        )), False, False, 0)
+        ))
+        self.mix_button = Gtk.ToggleButton.new_with_mnemonic("Random _Mix")
+        self.mix_button.set_tooltip_text(
+            "Fill the queue with random tracks from your library, adding "
+            "more as you go (Ctrl+R)")
+        self.mix_button.connect(
+            "toggled", lambda button: self._syncing or
+            self.set_random_mix(button.get_active()))
+        header.pack_start(self.mix_button, False, False, 0)
+        header.reorder_child(self.mix_button, 1)
+        page.pack_start(header, False, False, 0)
         page.pack_start(Gtk.Separator(), False, False, 0)
 
         self.queue_store = new_store()
@@ -1069,6 +1097,21 @@ class MainWindow(Gtk.ApplicationWindow):
         self._add_menu_item(
             menu, "Find _Lyrics…",
             lambda: self.find_lyrics(self.library_list.all_rows()))
+        if view is self.artist_view and self._artist is not None:
+            artist = self._artist
+            menu.append(Gtk.SeparatorMenuItem())
+            self._add_menu_item(
+                menu, "Leave Artist _Out of Random Mix",
+                lambda: self.leave_out_of_mix(
+                    [{"kind": "artist", "artist": artist}], artist))
+        elif view is self.album_view and self._album is not None:
+            album_artist, album = self._album
+            menu.append(Gtk.SeparatorMenuItem())
+            self._add_menu_item(
+                menu, "Leave Album _Out of Random Mix",
+                lambda: self.leave_out_of_mix(
+                    [{"kind": "album", "artist": album_artist,
+                      "album": album}], f"“{album or UNKNOWN_ALBUM}”"))
         menu.show_all()
         menu.popup_at_pointer(event)
         return True
@@ -1313,6 +1356,9 @@ class MainWindow(Gtk.ApplicationWindow):
                             lambda: self.search_lyrics(rows))
         self._add_menu_item(menu, "Open Containing _Folder",
                             lambda: self.open_folder(rows[0][COL_PATH]))
+        menu.append(Gtk.SeparatorMenuItem())
+        self._add_menu_item(menu, "Leave _Out of Random Mix",
+                            lambda: self._leave_tracks_out(rows))
         if kind == "queue":
             self._add_menu_item(menu, "_Clear Queue", self.clear_queue)
         menu.show_all()
@@ -2002,7 +2048,9 @@ class MainWindow(Gtk.ApplicationWindow):
             self.play_queue_row(self.queue_store[first_new].iter)
 
     def play_rows(self, rows, start_index):
-        """Replace the queue with these rows and start playing one."""
+        """Replace the queue with these rows and start playing one. (This
+        ends a random mix: you have chosen something to play.)"""
+        self.set_random_mix(False, quietly=True)
         self._replace_queue(rows)
         if len(self.queue_store) > start_index:
             self.play_queue_row(self.queue_store[start_index].iter)
@@ -2053,11 +2101,14 @@ class MainWindow(Gtk.ApplicationWindow):
             self._next_hint = current_index - earlier
 
     def clear_queue(self):
+        self.set_random_mix(False, quietly=True)
         self._replace_queue([])
 
     def _on_queue_changed(self, *_args):
         if self._bulk_queue_change:
             return
+        if self.mix_on:
+            self._schedule_mix_top_up()
         self._recheck_lined_up_track()
         self.sidebar.queue_draw()
         if self.stack.get_visible_child_name() == "queue":
@@ -2143,9 +2194,159 @@ class MainWindow(Gtk.ApplicationWindow):
             return store[0].iter if self.repeat_mode == "all" else None
         if current + 1 < count:
             return store[current + 1].iter
+        if self.mix_on and self._top_up_mix() and \
+                current + 1 < len(store):
+            return store[current + 1].iter
         if self.repeat_mode == "all":
             return store[0].iter
         return None
+
+    # =====================================================================
+    # Random Mix
+    # =====================================================================
+
+    def set_random_mix(self, on, quietly=False):
+        """Start or end a random mix. Starting one keeps the track that is
+        playing and replaces the rest of the queue with random tracks."""
+        on = bool(on)
+        if on == self.mix_on:
+            self._show_mix_state()
+            return
+        if on:
+            allowed, total = self.random_mix.counts()
+            if not allowed:
+                self._show_mix_state()
+                self.show_message(
+                    "There is nothing for Random Mix to choose from." if
+                    not total else "Every track is left out of Random Mix "
+                    "(see Edit → Preferences → Random Mix).")
+                return
+        self.mix_on = on
+        self.settings.set("random_mix", on)
+        self._show_mix_state()
+        if on:
+            self._start_mix()
+        elif not quietly:
+            self.show_message("Random Mix is off. The tracks already in the "
+                              "queue stay there.")
+
+    def _show_mix_state(self):
+        self._syncing = True
+        self.mix_menu_item.set_active(self.mix_on)
+        self.mix_button.set_active(self.mix_on)
+        self._syncing = False
+        if self.mix_on:
+            self.queue_title.set_markup(
+                "<b>Play Queue</b>   <small>Random Mix: more tracks are "
+                "added as you go</small>")
+        else:
+            self.queue_title.set_markup("<b>Play Queue</b>")
+
+    def _start_mix(self):
+        store = self.queue_store
+        current = self._current_index()
+        playing = self.playback_state != "stopped" and current is not None
+        keep = [store[current][COL_PATH]] if playing else []
+        last_artist = store[current][COL_ARTIST] if playing else None
+        rows = [track_to_row(track) for track in self.random_mix.choose(
+            randommix.MIX_AHEAD, avoid=keep, last_artist=last_artist)]
+        if playing:
+            # Keep the playing track; everything else makes way.
+            with self._queue_batch():
+                for index in range(len(store) - 1, -1, -1):
+                    if store[index][COL_UID] != self.current_uid:
+                        store.remove(store[index].iter)
+                insert = store.insert_with_valuesv
+                for row in rows:
+                    insert(-1, ALL_COLUMNS, self._new_queue_row(row))
+            self._shuffle_history = []
+        else:
+            self._replace_queue(rows)
+            if len(store):
+                self.play_queue_row(store[0].iter)
+        self.show_message("Random Mix is on. More tracks are added as you "
+                          "get near the end of the queue.")
+
+    def _schedule_mix_top_up(self):
+        """Top the mix up shortly (after a drag or a burst of changes has
+        finished, rather than in the middle of one)."""
+        if self._mix_timeout:
+            GLib.source_remove(self._mix_timeout)
+
+        def run():
+            self._mix_timeout = 0
+            self._top_up_mix()
+            return False
+        self._mix_timeout = GLib.timeout_add(300, run)
+
+    def _top_up_mix(self):
+        """Add more random tracks when the queue is running low, and tidy
+        away tracks played a while ago. Returns True if tracks were added."""
+        if not self.mix_on or self._closed:
+            return False
+        store = self.queue_store
+        current = self._current_index()
+        start = current + 1 if current is not None else \
+            min(self._next_hint or 0, len(store))
+        ahead = len(store) - start
+        added = False
+        if ahead < randommix.TOP_UP_BELOW:
+            last_artist = store[len(store) - 1][COL_ARTIST] \
+                if len(store) else None
+            tracks = self.random_mix.choose(
+                randommix.MIX_AHEAD - ahead,
+                avoid=[row[COL_PATH] for row in store],
+                last_artist=last_artist)
+            if tracks:
+                with self._queue_batch():
+                    insert = store.insert_with_valuesv
+                    for track in tracks:
+                        insert(-1, ALL_COLUMNS,
+                               self._new_queue_row(track_to_row(track)))
+                added = True
+        if current is not None and current > randommix.KEEP_PLAYED:
+            with self._queue_batch():
+                for _ in range(current - randommix.KEEP_PLAYED):
+                    store.remove(store.get_iter_first())
+        return added
+
+    def leave_out_of_mix(self, items, description):
+        """Add artists, albums or tracks to those Random Mix leaves out."""
+        excluded = list(self.settings.get("mix_excluded") or [])
+        for item in items:
+            if item not in excluded:
+                excluded.append(item)
+        self.settings.set("mix_excluded", excluded)
+        self.settings.save()
+        self._drop_left_out_from_mix()
+        self.show_message(f"{description} will be left out of Random Mix. "
+                          f"To undo this, see Edit → Preferences → Random "
+                          f"Mix.", seconds=10)
+
+    def _leave_tracks_out(self, rows):
+        items = [{"kind": "track", "path": row[COL_PATH],
+                  "title": row_to_track(row).get("title") or "",
+                  "artist": row[COL_ARTIST] or ""} for row in rows]
+        count = len(items)
+        title = items[0]["title"] or os.path.basename(items[0]["path"])
+        self.leave_out_of_mix(items, f"“{title}”" if count == 1
+                              else f"{count:,} tracks")
+
+    def _drop_left_out_from_mix(self):
+        """Take tracks that are now left out off the upcoming part of a
+        random mix (the playing track and those already played stay)."""
+        if not self.mix_on:
+            return
+        exclusions = randommix.Exclusions(self.settings)
+        store = self.queue_store
+        current = self._current_index()
+        start = current + 1 if current is not None else 0
+        doomed = [store[i].iter for i in range(start, len(store))
+                  if exclusions.reason(row_to_track(store[i]))]
+        if doomed:
+            with self._queue_batch():
+                for it in doomed:
+                    store.remove(it)
 
     def _recheck_lined_up_track(self):
         """If the next track was already lined up for gapless playback
@@ -2431,6 +2632,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self._notify_track()
         self._update_tray()
         self._schedule_queue_save()
+        if self.mix_on:
+            self._schedule_mix_top_up()
 
     def _notify_track(self):
         """Pop up a desktop notification for the new track, if wanted.
@@ -2918,6 +3121,7 @@ class MainWindow(Gtk.ApplicationWindow):
         dialog.run()
         self.settings.save()
         self._apply_tray_settings()
+        self._drop_left_out_from_mix()
         if dialog.changed():
             self.settings.set("music_folders", dialog.folders)
             self.settings.save()
