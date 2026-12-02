@@ -18,6 +18,7 @@ import datetime
 import os
 import random
 import re
+import threading
 
 from spearmint.library import TRACK_SELECT, row_to_track
 
@@ -179,10 +180,38 @@ def follow_moved_files(settings, map_path):
         map_path(path) for path in settings.get("mix_not_christmas") or []])
 
 
+def offline_prefixes(folders, wait=2.0):
+    """The music folders that cannot be read, or have nothing in them, as
+    path prefixes. A network share that is switched off may make reading
+    it hang, so each check gives up after 'wait' seconds (and counts the
+    folder as unreachable)."""
+    prefixes = []
+    for folder in folders:
+        answer = {}
+
+        def look(folder=folder, answer=answer):
+            try:
+                answer["real"] = os.path.realpath(folder)
+                with os.scandir(folder) as entries:
+                    answer["ok"] = any(True for _ in entries)
+            except OSError:
+                answer["ok"] = False
+        worker = threading.Thread(target=look, daemon=True)
+        worker.start()
+        worker.join(wait)
+        if not answer.get("ok"):
+            for path in (folder, answer.get("real")):
+                if path:
+                    prefixes.append(path.rstrip("/") + "/")
+    return tuple(prefixes)
+
+
 class RandomMix:
     """Chooses the tracks. Tracks are drawn from a shuffled 'deck' so the
     same track does not come round again until most of the library has
-    been played."""
+    been played. Tracks in a music folder that cannot be reached (a
+    network share that is switched off, an unplugged drive) are passed
+    over until it is back."""
 
     def __init__(self, library, settings):
         self.library = library
@@ -203,8 +232,10 @@ class RandomMix:
         same artist twice in a row."""
         exclusions = Exclusions(self.settings)
         avoid = set(avoid)
+        offline = offline_prefixes(self.settings.get("music_folders") or [])
         candidates = [t for t in all_tracks(self.library)
                       if t["path"] not in avoid and
+                      not (offline and t["path"].startswith(offline)) and
                       not is_left_out(exclusions.reason(t))]
         if not candidates:
             return []

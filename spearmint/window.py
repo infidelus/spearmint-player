@@ -2941,7 +2941,8 @@ class MainWindow(Gtk.ApplicationWindow):
             self.show_message("Library updated: " + ", ".join(parts) + ".")
         for folder in summary.get("skipped_folders", []):
             self.show_message(
-                f"No music found in {folder} – is the drive connected?")
+                f"No music found in {folder} – is the drive or server "
+                f"connected? Its tracks are kept in the library.")
         if summary.get("added_paths") and not self._scan_started_empty:
             self._offer_new_albums(summary["added_paths"])
         return False

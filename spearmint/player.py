@@ -62,6 +62,7 @@ class Player(GObject.Object):
         self._start_position = 0      # seconds to jump to once loaded
         self._volume = 1.0
         self._next_provider = None
+        self._error_reported = False  # one failure can post several errors
 
         self.playbin = Gst.ElementFactory.make("playbin", "player")
         self.playbin.set_property(
@@ -101,6 +102,7 @@ class Player(GObject.Object):
 
     def play(self, path, start_position=0):
         self.playbin.set_state(Gst.State.NULL)
+        self._error_reported = False
         self._pending_path = path
         self._start_position = start_position
         self.playbin.set_property("uri", path_to_uri(path))
@@ -221,6 +223,12 @@ class Player(GObject.Object):
             self._set_state("stopped")
             self.emit("finished")
         elif kind == Gst.MessageType.ERROR:
+            # A file that cannot be opened makes more than one element
+            # complain. Report it once, or the queue would skip twice and
+            # miss the next (good) track as well.
+            if self._error_reported:
+                return
+            self._error_reported = True
             error, _debug = message.parse_error()
             failed = self._pending_path or self.current_path or ""
             self.playbin.set_state(Gst.State.NULL)
