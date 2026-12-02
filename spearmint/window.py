@@ -47,6 +47,7 @@ from spearmint.musicbrainz import plain_punctuation  # noqa: E402
 from spearmint.notifications import Notifier  # noqa: E402
 from spearmint.player import Player  # noqa: E402
 from spearmint import randommix  # noqa: E402
+from spearmint.reachable import Reachability  # noqa: E402
 from spearmint.tageditor import (RESPONSE_NEXT,  # noqa: E402
                                  RESPONSE_PREVIOUS, ReviewDialog,
                                  TagEditorDialog)
@@ -96,6 +97,10 @@ class MainWindow(Gtk.ApplicationWindow):
         self.random_mix = randommix.RandomMix(self.library, self.settings)
         self.mix_on = bool(self.settings.get("random_mix"))
         self._mix_timeout = 0
+        self.reachability = Reachability(
+            lambda: self.settings.get("music_folders"))
+        self._play_request = 0          # the latest request to play a row
+        self._continue_after_end = False
 
         # Interface state
         self._artist = None
@@ -2369,6 +2374,12 @@ class MainWindow(Gtk.ApplicationWindow):
         it = self._next_iter(automatic=True)
         if it is None:
             return None
+        if not self.reachability.quick(self.queue_store[it][COL_PATH]):
+            # Not answering quickly (perhaps on a server that is off):
+            # let this track end, then check it properly (and skip it if
+            # need be) rather than make the music wait.
+            self._continue_after_end = True
+            return None
         self._pending_uid = self.queue_store[it][COL_UID]
         return self.queue_store[it][COL_PATH]
 
@@ -2377,6 +2388,51 @@ class MainWindow(Gtk.ApplicationWindow):
     # =====================================================================
 
     def play_queue_row(self, it, start_position=0, remember=True):
+        """Play a queue row, once its file has been checked: a track whose
+        folder cannot be reached (a server that is switched off) is
+        skipped rather than left to hang."""
+        store = self.queue_store
+        uid, path = store[it][COL_UID], store[it][COL_PATH]
+        self._play_request += 1
+        request = self._play_request
+
+        def checked(ok):
+            if request != self._play_request:
+                return                  # something else was chosen since
+            row = self._find_uid(uid)
+            if row is None:
+                return                  # taken off the queue meanwhile
+            if ok:
+                self._start_queue_row(row, start_position, remember)
+            else:
+                self._skip_unreachable(row, remember)
+
+        def waiting():
+            # You have moved on, so the old track stops while we wait (and
+            # cannot reach its end and ask for this one all over again).
+            self._continue_after_end = False
+            self.player.stop()
+            self.show_message(
+                f"Waiting for {os.path.basename(os.path.dirname(path))}…")
+        self.reachability.check(path, checked, waiting)
+
+    def _skip_unreachable(self, it, remember):
+        """Treat a track that cannot be reached like one that cannot be
+        played: say so and move on to the next."""
+        store = self.queue_store
+        if remember and self.shuffle and self.current_uid is not None:
+            self._shuffle_history.append(self.current_uid)
+        self.player.stop()
+        self.current_uid = store[it][COL_UID]
+        store[it][COL_PLAYED] = True
+        self._pending_uid = None
+        self._next_hint = None
+        self._resume_position = 0
+        self._mark_playing_rows()
+        self._on_playback_error(None, store[it][COL_PATH],
+                                "its folder cannot be reached")
+
+    def _start_queue_row(self, it, start_position=0, remember=True):
         store = self.queue_store
         if remember and self.shuffle and self.current_uid is not None:
             self._shuffle_history.append(self.current_uid)
@@ -2386,6 +2442,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self._pending_uid = None
         self._next_hint = None
         self._resume_position = 0
+        self._continue_after_end = False
         self.player.play(store[it][COL_PATH], start_position)
         self._on_track_changed()
 
@@ -2417,6 +2474,8 @@ class MainWindow(Gtk.ApplicationWindow):
             self.play()
 
     def stop(self):
+        self._play_request += 1         # forget a track still being checked
+        self._continue_after_end = False
         if self.playback_state != "stopped":
             self._resume_position = 0
         self.player.stop()
@@ -2597,6 +2656,14 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def _on_playback_finished(self, _player):
         """The end of the queue was reached."""
+        if self._continue_after_end:
+            # Not the end: the next track was not lined up because its file
+            # did not answer at once. Try it now.
+            self._continue_after_end = False
+            it = self._next_iter(automatic=True)
+            if it is not None:
+                self.play_queue_row(it)
+                return
         self.current_uid = None
         self._next_hint = None
         self._resume_position = 0

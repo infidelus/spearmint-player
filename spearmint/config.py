@@ -72,6 +72,8 @@ DEFAULTS = {
     "mix_christmas_words": None,  # None means randommix.CHRISTMAS_WORDS
     "mix_excluded": [],
     "mix_not_christmas": [],      # caught by the words by mistake
+    "mix_christmas_build_up": False,
+    "mix_christmas_peak": 75,     # per cent of the mix on Christmas Day
     "backup_folder": "",          # empty means Documents/Spearmint Backups
     "backup_automatic": True,
     "backup_frequency": "weekly",  # daily, weekly or monthly

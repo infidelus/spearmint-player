@@ -19,7 +19,10 @@ Working now:
   A folder on a USB drive or network share that is unplugged or switched
   off is left alone when the library is rescanned, so its tracks are not
   removed; they simply cannot be played (and Random Mix passes them over)
-  until it is back.
+  until it is back. Before a track plays, Spearmint checks its file can be
+  reached; if the server doesn't answer within 3 seconds the track is
+  skipped (the window carries on working while it waits), and the rest of
+  that folder's tracks are skipped straight away for the next 30 seconds.
   Taking a folder off the list (*Edit → Preferences → Library*) removes
   its tracks from the library, the queue and Random Mix's choices; the
   files themselves are never touched.
@@ -52,6 +55,11 @@ Working now:
     you can check nothing has been caught by mistake: untick a track that
     isn't Christmas music (a B-side on a Christmas single, say) and it
     stays in the mix.
+  - **Christmas build-up** (an extra tick box): from 13 December more and
+    more of the mix is Christmas music, up to a share you choose (75% at
+    first) on Christmas Day, then less and less each day until New Year's
+    Day. A small Christmas collection is spread out so the same songs do
+    not come round too often, so the real share can be lower.
   - **Artists, albums and tracks you choose**: right-click them and choose
     *Leave Out of Random Mix*. Whole folders can be added in the
     Preferences.
@@ -291,6 +299,7 @@ it is rebuilt on the next scan.
 | `spearmint/notifications.py` | "Now playing" desktop notifications |
 | `spearmint/tray.py` | The icon in the system tray |
 | `spearmint/randommix.py` | Random Mix: choosing tracks, and what is left out |
+| `spearmint/reachable.py` | Checking a track's file can be reached before playing it |
 | `spearmint/backup.py` | Backing up and restoring Spearmint's data |
 | `spearmint/widgets.py` | The track list and cover view |
 | `spearmint/dialogs.py` | Preferences and other dialogue boxes |
