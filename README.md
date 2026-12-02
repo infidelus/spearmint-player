@@ -13,13 +13,13 @@ It aims to be a *good* music player, not one that does a million things.
 Working now:
 
 - **Music library**: scans your music folders into a fast local database.
+  Browse by artist and album, or search titles, artists and albums. Rescans
+  only read new or changed files, so they are quick even with tens of
+  thousands of tracks.
   A folder on a USB drive or network share that is unplugged or switched
   off is left alone when the library is rescanned, so its tracks are not
   removed; they simply cannot be played (and Random Mix passes them over)
   until it is back.
-  Browse by artist and album, or search titles, artists and albums. Rescans
-  only read new or changed files, so they are quick even with tens of
-  thousands of tracks.
 - **Plays the popular formats**: MP3, FLAC, Ogg Vorbis, Opus, AAC/M4A, ALAC,
   WMA, WAV, AIFF, APE and WavPack.
 - **Gapless playback**: live albums and DJ mixes flow from one track to the
