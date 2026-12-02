@@ -2932,6 +2932,8 @@ class MainWindow(Gtk.ApplicationWindow):
         if summary.get("error"):
             self.show_message(f"The library scan failed: {summary['error']}")
         changes = summary["added"] + summary["updated"] + summary["removed"]
+        if summary.get("removed_paths"):
+            self._forget_removed_tracks(summary["removed_paths"])
         if changes or self._scan_started_empty:
             self._refresh_library()
         if changes:
@@ -2946,6 +2948,24 @@ class MainWindow(Gtk.ApplicationWindow):
         if summary.get("added_paths") and not self._scan_started_empty:
             self._offer_new_albums(summary["added_paths"])
         return False
+
+    def _forget_removed_tracks(self, paths):
+        """Tracks have left the library (their music folder was taken off
+        the list, or the files were deleted): take them off the queue too,
+        apart from the one playing, and out of Random Mix's choices. The
+        files themselves are never touched, and playlists keep them in case
+        the folder comes back."""
+        removed = set(paths)
+        store = self.queue_store
+        doomed = [row.iter for row in store if row[COL_PATH] in removed and
+                  row[COL_UID] != self.current_uid]
+        if doomed:
+            with self._queue_batch():
+                for it in doomed:
+                    store.remove(it)
+        randommix.forget_removed(self.settings, removed,
+                                 self.settings.get("music_folders") or [])
+        self.settings.save()
 
     # =====================================================================
     # Albums that arrive without tags

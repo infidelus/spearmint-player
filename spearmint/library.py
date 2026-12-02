@@ -359,7 +359,7 @@ class Scanner(threading.Thread):
 
     def run(self):
         summary = {"added": 0, "updated": 0, "removed": 0, "failed": 0,
-                   "added_paths": [],
+                   "added_paths": [], "removed_paths": [],
                    "skipped_folders": []}
         try:
             self._scan(summary)
@@ -452,5 +452,6 @@ class Scanner(threading.Thread):
                 chunk,
             )
         summary["removed"] = len(doomed)
+        summary["removed_paths"] = doomed
         db.commit()
         db.close()

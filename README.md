@@ -20,6 +20,9 @@ Working now:
   off is left alone when the library is rescanned, so its tracks are not
   removed; they simply cannot be played (and Random Mix passes them over)
   until it is back.
+  Taking a folder off the list (*Edit → Preferences → Library*) removes
+  its tracks from the library, the queue and Random Mix's choices; the
+  files themselves are never touched.
 - **Plays the popular formats**: MP3, FLAC, Ogg Vorbis, Opus, AAC/M4A, ALAC,
   WMA, WAV, AIFF, APE and WavPack.
 - **Gapless playback**: live albums and DJ mixes flow from one track to the

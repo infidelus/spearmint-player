@@ -168,6 +168,27 @@ def left_out(library, settings):
     return result
 
 
+def forget_removed(settings, removed, folders):
+    """Tidy Random Mix's choices after tracks have left the library (a
+    music folder was taken off the list, or files were deleted): forget
+    those tracks, and any left-out folder outside the music folders."""
+    removed = set(removed)
+    roots = tuple(folder.rstrip("/") + "/" for folder in folders)
+    excluded = []
+    for item in settings.get("mix_excluded") or []:
+        kind, path = item.get("kind"), item.get("path") or ""
+        if kind == "track" and path in removed:
+            continue
+        if kind == "folder" and not (path.rstrip("/") + "/").startswith(
+                roots):
+            continue
+        excluded.append(item)
+    settings.set("mix_excluded", excluded)
+    settings.set("mix_not_christmas", [
+        path for path in settings.get("mix_not_christmas") or []
+        if path not in removed])
+
+
 def follow_moved_files(settings, map_path):
     """Keep track choices pointing at files that have been renamed."""
     excluded = []
