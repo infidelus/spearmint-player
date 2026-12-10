@@ -1,0 +1,31 @@
+name: Feature request
+description: Suggest something new for Spearmint, or a change to how it works.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the suggestion. Spearmint aims to stay a simple,
+        tidy music player that fits in with Linux Mint, so not every idea
+        will make it in, but every one is read.
+
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like Spearmint to do?
+    validations:
+      required: true
+
+  - type: textarea
+    id: why
+    attributes:
+      label: Why would it help?
+      description: What are you trying to do that is awkward or impossible at the moment?
+    validations:
+      required: true
+
+  - type: textarea
+    id: elsewhere
+    attributes:
+      label: Have you seen it done well elsewhere?
+      description: Another music player that does this nicely, for example.

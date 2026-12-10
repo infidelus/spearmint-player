@@ -1,0 +1,86 @@
+name: Bug report
+description: Something in Spearmint isn't working as it should.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a problem. The more of the
+        details below you can give, the easier it is to put right.
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you do, and what went wrong?
+      placeholder: |
+        I right-clicked an album and chose Look Up on MusicBrainz…, then…
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect to happen?
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can it be made to happen again?
+      description: Step by step, if you know. "It only happens sometimes" is useful to know too.
+      placeholder: |
+        1. Start Spearmint
+        2. Turn on Random Mix
+        3. …
+
+  - type: input
+    id: version
+    attributes:
+      label: Spearmint version
+      description: |
+        In a terminal, run `git -C ~/Applications/spearmint-player log -1 --format="%h %cd" --date=short`
+        (change the path if you put Spearmint somewhere else).
+      placeholder: "4ad4059 2026-12-10"
+    validations:
+      required: true
+
+  - type: input
+    id: system
+    attributes:
+      label: Linux version and desktop
+      description: For example "Linux Mint 22.2 Cinnamon".
+    validations:
+      required: true
+
+  - type: dropdown
+    id: formats
+    attributes:
+      label: Which kind of music files does it affect?
+      multiple: true
+      options:
+        - MP3
+        - FLAC
+        - Ogg Vorbis / Opus
+        - M4A / AAC / ALAC
+        - WMA
+        - WAV / AIFF
+        - APE / WavPack / other
+        - Not related to particular files
+        - Not sure
+
+  - type: textarea
+    id: output
+    attributes:
+      label: Messages from the terminal
+      description: |
+        If you start Spearmint from a terminal by typing `spearmint`, it may
+        print error messages there when the problem happens. Paste them here.
+      render: text
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else?
+      description: Screenshots, where your music is kept (a USB drive or network share, for example), or anything else that might help.
