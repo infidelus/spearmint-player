@@ -201,10 +201,14 @@ Working now:
 Spearmint needs a few packages, most of which Mint already has installed:
 
 ```bash
-sudo apt install git python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0 gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav python3-mutagen python3-musicbrainzngs python3-requests
+sudo apt install git python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0 gir1.2-xapp-1.0 gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav python3-mutagen
 ```
 
-Download Spearmint:
+(`gir1.2-xapp-1.0` provides the system tray icon. Without it Spearmint
+still works, just without the tray icon.)
+
+Download Spearmint. These instructions use `~/Applications`, but any
+folder you like will do: change the path in the commands below to match.
 
 ```bash
 git clone https://github.com/infidelus/spearmint-player.git ~/Applications/spearmint-player
@@ -222,6 +226,12 @@ With* for music files, and to the file manager's right-click menu:
 ```bash
 ~/Applications/spearmint-player/install.sh
 ```
+
+`install.sh` points the menu entries at wherever Spearmint is, so if you
+move the folder later, run it again from the new place. Add `--default`
+to also make Spearmint your default music player, or `--remove` to take
+the menu and file manager entries away again (your library, playlists and
+settings are kept).
 
 To update to the latest version later:
 
