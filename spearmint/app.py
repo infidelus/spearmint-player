@@ -120,12 +120,33 @@ class SpearmintApp(Gtk.Application):
             self.window.present_window()
             shown = True
         if not shown:
-            # The desktop shows a busy cursor from launch until the program
-            # says it has started. Showing a window does that automatically;
-            # when Spearmint stays hidden (start minimised, or tracks added
-            # to the queue from the file manager) it has to be said here.
-            Gdk.notify_startup_complete()
+            self._finish_startup(command_line, new_window)
         return 0
+
+    def _finish_startup(self, command_line, new_window):
+        """The desktop shows a busy cursor from launch until the program
+        says it has started. Showing a window does that automatically; when
+        Spearmint stays hidden (start minimised, or tracks added to the
+        queue from the file manager) it has to be said here."""
+        display = Gdk.Display.get_default()
+        if display is None or display.__gtype__.name != "GdkWaylandDisplay":
+            Gdk.notify_startup_complete()      # X11
+            return
+        # Wayland: find the launch's token. This launch's own tokens come
+        # with its command line; Spearmint's first launch also has them in
+        # its environment.
+        tokens = []
+        data = command_line.get_platform_data()
+        if data is not None:
+            for key in ("activation-token", "desktop-startup-id"):
+                value = data.lookup_value(key, GLib.VariantType("s"))
+                if value is not None:
+                    tokens.append(value.get_string())
+        if new_window:
+            for key in ("XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"):
+                tokens.append(os.environ.get(key))
+        from spearmint.wlstartup import finish_startup
+        finish_startup(tokens)
 
 
 def main():
