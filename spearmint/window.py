@@ -110,6 +110,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self._uid_refs = {}             # quick look-up of queue rows
         self._marked = {}               # rows showing the play symbol
         self._syncing = False
+        self._muting = False            # the slider is moving for Mute
         self._seek_target = None
         self._seek_timeout = 0
         self._dragging_seek = False
@@ -130,9 +131,17 @@ class MainWindow(Gtk.ApplicationWindow):
         self._build_interface()
         self._restore_window_state()
 
-        self.player.set_volume(self.settings.get("volume"))
         if self.settings.get("muted"):
-            self.player.set_volume(0)
+            # Muted: the slider sits at zero, and the level to go back to
+            # is remembered. (Older settings kept the level in "volume".)
+            if self.settings.get("volume_before_mute") is None:
+                self.settings.set("volume_before_mute",
+                                  self.settings.get("volume"))
+            self.volume_scale.handler_block_by_func(self._on_volume_scale)
+            self.volume_scale.set_value(0)
+            self.volume_scale.handler_unblock_by_func(self._on_volume_scale)
+        self.player.set_volume(self.volume_scale.get_value())
+        self._show_volume_icon()
         equaliser.apply_settings(self.player, self.settings)
         self._equaliser_window = None
         self.player.set_next_provider(self._provide_next_track)
@@ -2546,16 +2555,28 @@ class MainWindow(Gtk.ApplicationWindow):
         self.volume_scale.set_value(max(0.0, min(1.0, volume)))
 
     def _on_volume_scale(self, scale):
-        if self.settings.get("muted"):
+        # Moving the slider while muted unmutes (as in the sound applet).
+        if self.settings.get("muted") and not self._muting:
             self.settings.set("muted", False)
         self.player.set_volume(scale.get_value())
         self._show_volume_icon()
         self.mpris.notify("Volume")
 
     def toggle_mute(self):
-        muted = not self.settings.get("muted")
-        self.settings.set("muted", muted)
-        self.player.set_volume(0 if muted else self.volume_scale.get_value())
+        """Mute: the slider drops to zero, remembering where it was.
+        Unmute: it goes back there."""
+        if self.settings.get("muted"):
+            level = self.settings.get("volume_before_mute") or 0
+            self.settings.set("muted", False)
+            # Muted from zero, there is nothing to go back to: use half.
+            self.volume_scale.set_value(level if level > 0 else 0.5)
+        else:
+            self.settings.set("volume_before_mute",
+                              self.volume_scale.get_value())
+            self.settings.set("muted", True)
+            self._muting = True
+            self.volume_scale.set_value(0)
+            self._muting = False
         self._show_volume_icon()
 
     def _show_volume_icon(self):
