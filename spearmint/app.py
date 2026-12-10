@@ -27,7 +27,8 @@ import sys
 import gi
 
 gi.require_version("Gtk", "3.0")
-from gi.repository import Gio, GLib, Gtk  # noqa: E402
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
 from spearmint import APP_ID, APP_NAME  # noqa: E402
 from spearmint.config import Settings  # noqa: E402
@@ -102,18 +103,28 @@ class SpearmintApp(Gtk.Application):
                     paths.append(path)
 
         new_window = self.window is None
+        shown = False
         if new_window:
             # "Start minimised" applies to an ordinary start. When files
             # are opened with Spearmint, its window is shown as usual.
             self._start_hidden = not paths and \
                 bool(self.settings.get("start_minimised"))
+            shown = not self._start_hidden
             self.activate()
         if paths:
             self.window.open_paths(paths, mode)
             if mode == "play" and not new_window:
                 self.window.present_window()
+                shown = True
         elif not new_window:
             self.window.present_window()
+            shown = True
+        if not shown:
+            # The desktop shows a busy cursor from launch until the program
+            # says it has started. Showing a window does that automatically;
+            # when Spearmint stays hidden (start minimised, or tracks added
+            # to the queue from the file manager) it has to be said here.
+            Gdk.notify_startup_complete()
         return 0
 
 
