@@ -55,11 +55,15 @@ Working now:
     you can check nothing has been caught by mistake: untick a track that
     isn't Christmas music (a B-side on a Christmas single, say) and it
     stays in the mix.
-  - **Christmas build-up** (an extra tick box): from 13 December more and
-    more of the mix is Christmas music, up to a share you choose (75% at
-    first) on Christmas Day, then less and less each day until New Year's
-    Day. A small Christmas collection is spread out so the same songs do
-    not come round too often, so the real share can be lower.
+  - **Christmas build-up** (an extra tick box): Christmas songs are mixed
+    in from 1 December to New Year's Day, spaced out rather than bunched
+    together. It starts at about one track in seven and slowly rises to one
+    in four by the 23rd, then one in three on Christmas Eve. Christmas Day
+    is mostly Christmas music, up to a share you choose (75% at first).
+    Boxing Day is every other track, easing off to one in five by New Year.
+    Except on 24, 25 and 26 December there are always at least two other
+    tracks between Christmas songs. A small Christmas collection is not
+    repeated too soon, so there may be fewer.
   - **Artists, albums and tracks you choose**: right-click them and choose
     *Leave Out of Random Mix*. Whole folders can be added in the
     Preferences.

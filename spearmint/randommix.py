@@ -9,10 +9,12 @@ Some music can be left out:
 * Christmas music, found by words in a track's title, album or genre
   ("Christmas", "Jingle", "Silent Night" and so on). This can be allowed
   back in during December.
-  There is also a Christmas build-up: from 13 December more and more of
-  the mix is Christmas music, peaking on Christmas Day, then less and less
-  until New Year's Day. Tracks the words catch by mistake (a B-side
-  on a Christmas single, say) can be marked as not Christmas music.
+  There is also a Christmas build-up: from 1 December a Christmas song
+  every seven tracks or so, slowly becoming more frequent, mostly Christmas
+  music on Christmas Day, then quickly less until New Year's Day. The songs
+  are spaced out rather than bunched together. Tracks the words catch by
+  mistake (a B-side on a Christmas single, say) can be marked as not
+  Christmas music.
 * Artists, albums, tracks and folders you choose (right-click them and
   choose "Leave Out of Random Mix").
 """
@@ -45,11 +47,23 @@ CHRISTMAS_WORDS = [
 ]
 
 
-# The build-up: twelve days before Christmas Day, and the week after it
-# up to New Year's Day. The peak share (on Christmas Day) is a setting.
-BUILD_UP_DAYS_BEFORE = 12
-BUILD_UP_DAYS_AFTER = 7
+# The build-up: how often a Christmas song comes round, as "one track in
+# so many". It creeps up from 1 December to the 23rd, then changes daily.
+BUILD_UP_START = 7.0            # on 1 December
+BUILD_UP_END = 4.0              # on 23 December
+FESTIVE_DAYS = {                # (month, day): one track in this many
+    (12, 24): 3.0, (12, 26): 2.0, (12, 27): 3.0, (12, 28): 3.5,
+    (12, 29): 4.0, (12, 30): 4.5, (12, 31): 5.0, (1, 1): 5.0,
+}
+# At least this many other tracks between two Christmas songs. The days
+# around Christmas are allowed to be closer together, and Christmas Day
+# itself has no limit: it uses the share chosen in the Preferences.
+USUAL_GAP = 2
+CLOSER_GAPS = {(12, 24): 1, (12, 26): 1}
 DEFAULT_PEAK_PERCENT = 75
+# How many tracks at the end of the queue to look back over when working
+# out how long ago the last Christmas song was.
+LOOK_BACK = 10
 
 
 def christmas_day_for(today):
@@ -60,34 +74,45 @@ def christmas_day_for(today):
 
 
 def in_build_up(today):
-    """True from 13 December to New Year's Day."""
-    days = (today - christmas_day_for(today)).days
-    return -BUILD_UP_DAYS_BEFORE <= days <= BUILD_UP_DAYS_AFTER
+    """True from 1 December to New Year's Day."""
+    return today.month == 12 or (today.month, today.day) == (1, 1)
+
+
+def christmas_every(today):
+    """On average, one track in how many is a Christmas song on this day
+    of the build-up. None on Christmas Day, which uses a share instead."""
+    day = (today.month, today.day)
+    if day == (12, 25):
+        return None
+    if day in FESTIVE_DAYS:
+        return FESTIVE_DAYS[day]
+    return BUILD_UP_START - \
+        (BUILD_UP_START - BUILD_UP_END) * (today.day - 1) / 22
 
 
 def build_up_share(settings, today=None):
     """How much of the mix should be Christmas music today, from 0 to 1,
-    or None when the build-up is switched off or it is not the season.
-
-    It climbs from 13 December to the peak on Christmas Day, then falls
-    each day to New Year's Day:
-        13 Dec  1/13 of the peak    24 Dec  12/13    25 Dec  the peak
-        26 Dec  7/8 of the peak     31 Dec  2/8       1 Jan  1/8
-    """
+    or None when the build-up is switched off or it is not the season."""
     today = today or datetime.date.today()
     if not settings.get("mix_christmas_build_up") or not in_build_up(today):
         return None
+    every = christmas_every(today)
+    if every is not None:
+        return 1 / every
     peak = settings.get("mix_christmas_peak")
-    peak = max(0, min(100, DEFAULT_PEAK_PERCENT if peak is None
+    return max(0, min(100, DEFAULT_PEAK_PERCENT if peak is None
                       else int(peak))) / 100
-    days = (today - christmas_day_for(today)).days
-    if days <= 0:
-        fraction = (BUILD_UP_DAYS_BEFORE + 1 + days) / \
-            (BUILD_UP_DAYS_BEFORE + 1)
-    else:
-        fraction = (BUILD_UP_DAYS_AFTER + 1 - days) / \
-            (BUILD_UP_DAYS_AFTER + 1)
-    return peak * fraction
+
+
+def next_christmas_after(today):
+    """How many tracks on from one Christmas song the next one should be:
+    varied a little so it is not a fixed pattern, but never closer than the
+    day's smallest gap. Not for Christmas Day."""
+    every = christmas_every(today)
+    gap = CLOSER_GAPS.get((today.month, today.day), USUAL_GAP)
+    vary = min(1.0, every - (gap + 1))
+    # Adding a random fraction before rounding down keeps the average right.
+    return int(every + random.uniform(-vary, vary) + random.random())
 
 
 def christmas_allowed(settings, today):
@@ -307,6 +332,8 @@ class RandomMix:
         self.settings = settings
         self._recent = []              # paths chosen lately, oldest first
         self._recent_christmas = []    # the same, for the build-up
+        self._interval = 0             # tracks from one Christmas song to
+        self._interval_day = None      # the next, and the day it is for
 
     def counts(self):
         """(tracks the mix can choose from, tracks in the library)."""
@@ -316,11 +343,14 @@ class RandomMix:
                       if not is_left_out(exclusions.reason(t)))
         return allowed, len(tracks)
 
-    def choose(self, count, avoid=(), last_artist=None):
+    def choose(self, count, avoid=(), last_artist=None, previous=()):
         """Choose up to 'count' random tracks, avoiding the paths in
         'avoid' (those already in the queue) and, where possible, the
-        same artist twice in a row."""
-        exclusions = Exclusions(self.settings)
+        same artist twice in a row. 'previous' holds the tracks that come
+        just before these, oldest first, so that Christmas songs stay
+        spaced out from one top-up to the next."""
+        today = datetime.date.today()
+        exclusions = Exclusions(self.settings, today)
         avoid = set(avoid)
         # A short wait: the mix is topped up while music plays, and a
         # server that is switched off should not hold things up.
@@ -332,50 +362,77 @@ class RandomMix:
                       not is_left_out(exclusions.reason(t))]
         if not candidates:
             return []
-        share = build_up_share(self.settings)
-        if share is None:
-            order = self._shuffled(candidates, count, self._recent)
-        else:
-            # The Christmas build-up: draw each track from the Christmas
-            # music or the rest, so about 'share' of the mix is Christmas
-            # music (never less than its usual share).
+        share = build_up_share(self.settings, today)
+        christmas, others = [], candidates
+        if share is not None:
             christmas = [t for t in candidates if exclusions.is_christmas(t)]
             others = [t for t in candidates
                       if not exclusions.is_christmas(t)]
-            share = max(share, len(christmas) / len(candidates))
             # Christmas songs keep their own 'recently played' list, so a
-            # small collection is not repeated too soon.
-            # When the fresh ones run out, other music is used instead
-            # (need=1), rather than repeating a song too soon.
+            # small collection is not repeated too soon. When the fresh
+            # ones run out, other music is used instead (need=1).
             christmas = self._shuffled(christmas, 1,
                                        self._recent_christmas)
-            others = self._shuffled(others, count, self._recent)
-            order = []
-            while christmas or others:
-                pick_christmas = christmas and (
-                    not others or random.random() < share)
-                order.append((christmas if pick_christmas else others)
-                             .pop())
-        chosen, held_back = [], []
+        others = self._shuffled(others, count, self._recent)
+        spaced = share is not None and christmas_every(today) is not None
+        if spaced:
+            since = self._since_christmas(previous, exclusions, today)
+        elif share is not None:
+            # Christmas Day: spread a small collection through the mix
+            # rather than playing all of it first.
+            share = min(share, len(christmas) / count)
+
+        chosen = []
         artist = _key(last_artist)
-        for track in order:
-            if len(chosen) == count:
-                break
-            this_artist = _key(track.get("artist"))
-            if this_artist and this_artist == artist:
-                held_back.append(track)
-                continue
-            chosen.append(track)
-            artist = this_artist
-        # Not enough different artists: use what was held back.
-        chosen += held_back[:count - len(chosen)]
-        festive = Exclusions(self.settings)
-        for track in chosen:
-            if share is not None and festive.is_christmas(track):
-                self._recent_christmas.append(track["path"])
+        while len(chosen) < count and (christmas or others):
+            if spaced:
+                festive = since + 1 >= self._interval
             else:
+                festive = share is not None and random.random() < share
+            track = None
+            if festive or not others:
+                # If only this artist's Christmas songs are left, wait for
+                # the next turn (unless there is nothing else to play).
+                track = self._take(christmas, artist, insist=not others)
+            if track is not None:
+                self._recent_christmas.append(track["path"])
+                if spaced:
+                    since = 0
+                    self._interval = next_christmas_after(today)
+            else:
+                track = self._take(others, artist, insist=True)
                 self._recent.append(track["path"])
+                if spaced:
+                    since += 1
+            chosen.append(track)
+            artist = _key(track.get("artist"))
         return chosen
+
+    def _since_christmas(self, previous, exclusions, today):
+        """How many other tracks there have been since the last Christmas
+        song. Also makes sure today's spacing has been decided."""
+        if self._interval_day != today:
+            self._interval_day = today
+            self._interval = next_christmas_after(today)
+        since = 0
+        for track in reversed(list(previous)[-LOOK_BACK:]):
+            if exclusions.is_christmas(track):
+                return since
+            since += 1
+        if since < LOOK_BACK:
+            # A new mix: start at a random point in the pattern.
+            since += random.randrange(self._interval)
+        return since
+
+    @staticmethod
+    def _take(tracks, artist, insist):
+        """Remove and return a track by someone other than 'artist'. If
+        there is none, any track if 'insist', otherwise None."""
+        for index in range(len(tracks) - 1, -1, -1):
+            this_artist = _key(tracks[index].get("artist"))
+            if not this_artist or this_artist != artist:
+                return tracks.pop(index)
+        return tracks.pop() if insist and tracks else None
 
     @staticmethod
     def _shuffled(tracks, need, recent):

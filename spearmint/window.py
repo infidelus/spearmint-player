@@ -2265,8 +2265,10 @@ class MainWindow(Gtk.ApplicationWindow):
         playing = self.playback_state != "stopped" and current is not None
         keep = [store[current][COL_PATH]] if playing else []
         last_artist = store[current][COL_ARTIST] if playing else None
+        previous = self._mix_tail(current + 1) if playing else []
         rows = [track_to_row(track) for track in self.random_mix.choose(
-            randommix.MIX_AHEAD, avoid=keep, last_artist=last_artist)]
+            randommix.MIX_AHEAD, avoid=keep, last_artist=last_artist,
+            previous=previous)]
         if playing:
             # Keep the playing track; everything else makes way.
             with self._queue_batch():
@@ -2283,6 +2285,13 @@ class MainWindow(Gtk.ApplicationWindow):
                 self.play_queue_row(store[0].iter)
         self.show_message("Random Mix is on. More tracks are added as you "
                           "get near the end of the queue.")
+
+    def _mix_tail(self, end):
+        """The last few queue tracks before position 'end', which Random
+        Mix uses to keep Christmas songs apart."""
+        start = max(0, end - randommix.LOOK_BACK)
+        return [row_to_track(self.queue_store[index])
+                for index in range(start, end)]
 
     def _schedule_mix_top_up(self):
         """Top the mix up shortly (after a drag or a burst of changes has
@@ -2313,7 +2322,8 @@ class MainWindow(Gtk.ApplicationWindow):
             tracks = self.random_mix.choose(
                 randommix.MIX_AHEAD - ahead,
                 avoid=[row[COL_PATH] for row in store],
-                last_artist=last_artist)
+                last_artist=last_artist,
+                previous=self._mix_tail(len(store)))
             if tracks:
                 with self._queue_batch():
                     insert = store.insert_with_valuesv

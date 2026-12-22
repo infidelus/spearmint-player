@@ -371,9 +371,10 @@ class PreferencesDialog(Gtk.Dialog):
         page.pack_start(skip, False, False, 0)
         page.pack_start(december, False, False, 0)
         build_up = self._check(
-            "Christmas _build-up: more and more Christmas music from 13 "
-            "December, most on Christmas Day, then less and less until "
-            "New Year's Day", "mix_christmas_build_up")
+            "Christmas _build-up: a Christmas song now and then from 1 "
+            "December, slowly more often, mostly Christmas music on "
+            "Christmas Day, then less and less until New Year's Day",
+            "mix_christmas_build_up")
         page.pack_start(build_up, False, False, 0)
         peak_row = Gtk.Box(spacing=6)
         peak_row.set_margin_start(24)
@@ -398,15 +399,19 @@ class PreferencesDialog(Gtk.Dialog):
             today = datetime.date.today()
             share = randommix.build_up_share(settings, today)
             date = f"{today.day} {today:%B}"
-            if share is not None:
+            if not randommix.in_build_up(today):
+                text = (f"Today is {date}: the build-up starts on 1 "
+                        f"December.")
+            elif share is None:            # switched off
+                text = ""
+            elif randommix.christmas_every(today) is None:
                 text = (f"Today ({date}) up to {share:.0%} of the mix is "
                         f"Christmas music. A small collection is spread out "
                         f"so the same songs do not come round too often.")
-            elif today < randommix.christmas_day_for(today):
-                text = (f"Today is {date}: the build-up starts on 13 "
-                        f"December.")
             else:
-                text = f"Today is {date}: the build-up is over for this year."
+                every = round(randommix.christmas_every(today))
+                text = (f"Today ({date}) about one track in {every} is a "
+                        f"Christmas song.")
             today_label.set_text(text)
         show_today()
         words_label = Gtk.Label(
@@ -456,7 +461,7 @@ class PreferencesDialog(Gtk.Dialog):
             words_row.set_sensitive(words_used)
         for check in (skip, december, build_up):
             check.connect("toggled", follow)
-            check.connect("toggled", lambda *_: recount())
+            check.connect("toggled", lambda *_: (recount(), show_today()))
         follow()
 
         heading = Gtk.Label(xalign=0)
@@ -698,7 +703,7 @@ class LeftOutDialog(Gtk.Dialog):
             if self.settings.get("mix_christmas_december"):
                 times.append("in December")
             if self.settings.get("mix_christmas_build_up"):
-                times.append("from 13 December to New Year's Day")
+                times.append("from 1 December to New Year's Day")
             if times:
                 text += (f" (Christmas music is played "
                          f"{' and '.join(times)}.)")
