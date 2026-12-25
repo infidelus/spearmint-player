@@ -53,6 +53,7 @@ class LookupDialog(Gtk.Dialog):
         self.cover = None
         self.matches = []
         self._generation = 0
+        self._filling_discs = False
         self.set_default_size(980, 680)
         self.add_button("_Cancel", Gtk.ResponseType.CANCEL)
         self.review_button = self.add_button("_Review Changes…",
@@ -138,10 +139,27 @@ class LookupDialog(Gtk.Dialog):
                                         weight=5)
             column.set_expand(expand)
             column.set_resizable(True)
+            if index == 1:
+                column.set_min_width(56)        # room for "2-10"
             match_view.append_column(column)
         match_scroller = Gtk.ScrolledWindow(shadow_type=Gtk.ShadowType.IN)
         match_scroller.add(match_view)
-        lower.pack_start(match_scroller, True, True, 0)
+        # For a set of discs: which one the files are (hidden otherwise)
+        matches_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL,
+                              spacing=6)
+        self.disc_row = Gtk.Box(spacing=6)
+        disc_label = Gtk.Label.new_with_mnemonic("These files are _from:")
+        self.disc_combo = Gtk.ComboBoxText()
+        disc_label.set_mnemonic_widget(self.disc_combo)
+        self.disc_combo.connect("changed", self._on_disc_chosen)
+        self.disc_row.pack_start(disc_label, False, False, 0)
+        self.disc_row.pack_start(self.disc_combo, False, False, 0)
+        self.disc_row.show_all()
+        self.disc_row.set_no_show_all(True)
+        self.disc_row.hide()
+        matches_box.pack_start(self.disc_row, False, False, 0)
+        matches_box.pack_start(match_scroller, True, True, 0)
+        lower.pack_start(matches_box, True, True, 0)
 
         side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         lower.pack_start(side, False, False, 0)
@@ -234,6 +252,10 @@ class LookupDialog(Gtk.Dialog):
         self._set_status("Searching MusicBrainz…", busy=True)
         count = len(self.files)
 
+        def fits(result):
+            """The same number of tracks, on the release or a disc of it."""
+            return count == result["tracks"] or count in result["disc_tracks"]
+
         def done(results, error):
             if generation != self._generation:
                 return
@@ -241,7 +263,7 @@ class LookupDialog(Gtk.Dialog):
                 self._set_status(error)
                 return
             for result in results:
-                bold = result["tracks"] == count
+                bold = fits(result)
                 self.results.append([
                     result["title"], result["artist"], result["date"],
                     result["country"], result["formats"],
@@ -252,7 +274,7 @@ class LookupDialog(Gtk.Dialog):
                 self._set_status("Nothing found. Try fewer words, or check "
                                  "the spelling or barcode.")
                 return
-            matching = sum(1 for r in results if r["tracks"] == count)
+            matching = sum(1 for r in results if fits(r))
             self._set_status(
                 f"{len(results)} release{'s' if len(results) != 1 else ''} "
                 f"found; {matching} with {count} tracks (shown in bold). "
@@ -273,6 +295,7 @@ class LookupDialog(Gtk.Dialog):
         self.cover = None
         self.matches = []
         self.match_store.clear()
+        self.disc_row.hide()
         self._show_cover(None)
         self.link.set_sensitive(False)
         self.review_button.set_sensitive(False)
@@ -309,10 +332,39 @@ class LookupDialog(Gtk.Dialog):
         release = self.release
         self.link.set_uri(musicbrainz.RELEASE_PAGE + release["id"])
         self.link.set_sensitive(True)
-        self.matches = musicbrainz.match_tracks(self.files, release)
+        self._show_cover(self.cover)
+        self._fill_discs(musicbrainz.which_disc(self.files, release))
+        self._show_matches()
+
+    def _fill_discs(self, chosen):
+        """List a set's discs, with the one the files seem to be from
+        chosen."""
+        media = self.release["media"]
+        self._filling_discs = True
+        self.disc_combo.remove_all()
+        for medium in media:
+            count = len(medium["tracks"])
+            self.disc_combo.append(
+                str(medium["position"]),
+                f"Disc {medium['position']} ({count} track"
+                f"{'s' if count != 1 else ''})")
+        self.disc_combo.append(str(musicbrainz.WHOLE_SET), "The whole set")
+        self.disc_combo.set_active_id(str(chosen))
+        self._filling_discs = False
+        self.disc_row.set_visible(len(media) > 1)
+
+    def _on_disc_chosen(self, _combo):
+        if not self._filling_discs and self.release:
+            self._show_matches()
+
+    def _show_matches(self):
+        """Show how the files match the chosen disc (or the whole set)."""
+        release = self.release
+        disc = int(self.disc_combo.get_active_id())
+        self.matches = musicbrainz.match_tracks(self.files, release, disc)
         self.match_store.clear()
         unmatched = 0
-        for path, track, disc, _total in self.matches:
+        for path, track, on_disc, _total in self.matches:
             name = os.path.basename(path)
             if track is None:
                 unmatched += 1
@@ -320,16 +372,20 @@ class LookupDialog(Gtk.Dialog):
                                          "it is)", "", "",
                                          Pango.Weight.NORMAL])
             else:
-                number = f"{disc}-{track['position']}" \
+                number = f"{on_disc}-{track['position']}" \
                     if len(release["media"]) > 1 else str(track["position"])
                 self.match_store.append([
                     name, number, track["title"], track["artist"],
                     format_time(track["length"]), Pango.Weight.NORMAL])
-        self._show_cover(self.cover)
-        total = sum(len(m["tracks"]) for m in release["media"])
+        total = sum(len(m["tracks"]) for m in release["media"]
+                    if disc in (musicbrainz.WHOLE_SET, m["position"]))
         note = ""
+        what = "This release"
+        if len(release["media"]) > 1 and disc != musicbrainz.WHOLE_SET:
+            what = f"Disc {disc}"
+            note = f" Matched to disc {disc} of {len(release['media'])}."
         if len(self.files) != total:
-            note = (f" This release has {total} tracks and you chose "
+            note = (f" {what} has {total} tracks and you chose "
                     f"{len(self.files)} files, so check the matches.")
         if unmatched:
             note += f" {unmatched} file{'s' if unmatched != 1 else ''} " \

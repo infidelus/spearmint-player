@@ -14,6 +14,8 @@ calls them from a background thread.
 """
 
 import json
+import os
+import re
 import threading
 import time
 import urllib.error
@@ -141,15 +143,19 @@ def search_releases(barcode=None, artist=None, album=None, track_count=0,
             "formats": formats,
             "tracks": release.get("track-count") or
             sum(m.get("track-count", 0) for m in media),
+            "disc_tracks": [m.get("track-count", 0) for m in media],
             "label": label,
             "catno": catno,
             "barcode": release.get("barcode") or "",
             "status": release.get("status", ""),
             "score": int(release.get("score") or 0),
         })
-    # Releases with the same number of tracks as your files come first.
+    # Releases with the same number of tracks as your files come first,
+    # then sets with a disc that has.
     if track_count:
-        results.sort(key=lambda r: (r["tracks"] != track_count, -r["score"]))
+        results.sort(key=lambda r: (
+            r["tracks"] != track_count,
+            track_count not in r["disc_tracks"], -r["score"]))
     return results
 
 
@@ -309,42 +315,132 @@ def cover_art(release_id, group_id=None, size=1200):
 # Matching your files to a release's tracks
 # --------------------------------------------------------------------------
 
-def match_tracks(files, release):
+WHOLE_SET = 0           # match_tracks: every disc, not just one of them
+
+
+def _numbers(editable):
+    """A file's (disc, track) numbers; 0 for any it does not have."""
+    disc = editable.get("discnumber") or ""
+    track = editable.get("tracknumber") or ""
+    return (int(disc) if disc.isdigit() else 0,
+            int(track) if track.isdigit() else 0)
+
+
+def _fits_one_disc(files, medium):
+    """True if every file has its own track number, all on this disc."""
+    wanted = [_numbers(editable)[1] for _path, editable in files]
+    positions = {track["position"] for track in medium["tracks"]}
+    return len(set(wanted)) == len(files) and positions.issuperset(wanted)
+
+
+def _match_one_disc(files, medium):
+    """Pair files with the tracks of one disc: by track number, or in
+    order if the numbers do not fit but there are as many files as tracks.
+    Returns a list of tracks (None where there is no match)."""
+    tracks = medium["tracks"]
+    if not _fits_one_disc(files, medium) and len(files) == len(tracks):
+        ordered = sorted(range(len(files)), key=lambda i: (
+            _numbers(files[i][1])[1], files[i][0]))
+        chosen = [None] * len(files)
+        for track, index in zip(tracks, ordered):
+            chosen[index] = track
+        return chosen
+    by_position = {track["position"]: track for track in tracks}
+    return [by_position.get(_numbers(editable)[1])
+            for _path, editable in files]
+
+
+def _plain_title(text):
+    """A title reduced to its letters and digits, without anything in
+    brackets, for comparing."""
+    text = plain_punctuation(text or "").casefold()
+    short = re.sub(r"[(\[].*?[)\]]", "", text)
+    return "".join(ch for ch in short if ch.isalnum()) or \
+        "".join(ch for ch in text if ch.isalnum())
+
+
+def _title_matches(files, medium):
+    """How many files have the title of the track they would be paired
+    with on this disc."""
+    return sum(
+        1 for (_path, editable), track in
+        zip(files, _match_one_disc(files, medium))
+        if track and _plain_title(editable.get("title")) and
+        _plain_title(editable["title"]) == _plain_title(track["title"]))
+
+
+def _disc_from_name(files):
+    """The disc number in the folder name or album title ("CD2", "Disc
+    2"), or 0. All the files must agree."""
+    found = set()
+    for path, editable in files:
+        number = 0
+        for text in (os.path.basename(os.path.dirname(path)),
+                     editable.get("album") or ""):
+            match = re.search(r"\b(?:cd|disc|disk)[\s_-]*(\d{1,2})\b", text,
+                              re.IGNORECASE)
+            if match:
+                number = int(match.group(1))
+                break
+        found.add(number)
+    return found.pop() if len(found) == 1 else 0
+
+
+def which_disc(files, release):
+    """Which disc of a set the files are, or WHOLE_SET if they seem to be
+    from more than one.
+
+    Discs are often ripped one at a time without a disc number, so the
+    titles are compared first. If those do not settle it: the disc number
+    in the tags, one in the folder or album name, then the only disc with
+    the right number of tracks."""
+    media = release["media"]
+    if len(media) == 1:
+        return media[0]["position"]
+    if len(files) == sum(len(m["tracks"]) for m in media):
+        return WHOLE_SET
+    tagged = {_numbers(editable)[0] for _path, editable in files} - {0}
+    tracks = [_numbers(editable)[1] for _path, editable in files]
+    if len(tagged) > 1 or (
+            all(tracks) and len(set(tracks)) < len(tracks)):
+        return WHOLE_SET                # two discs' worth of track numbers
+
+    scores = sorted(((_title_matches(files, m), m["position"])
+                     for m in media), reverse=True)
+    if scores[0][0] > scores[1][0] and scores[0][0] * 3 >= len(files):
+        return scores[0][1]
+    by_position = {m["position"]: m for m in media}
+    for disc in (*tagged, _disc_from_name(files)):
+        if disc in by_position and _fits_one_disc(files, by_position[disc]):
+            return disc
+    same_length = [m["position"] for m in media
+                   if len(m["tracks"]) == len(files)]
+    if len(same_length) == 1:
+        return same_length[0]
+    # Nothing to go on: the first disc that has room for them.
+    for medium in media:
+        if _fits_one_disc(files, medium):
+            return medium["position"]
+    return media[0]["position"]
+
+
+def match_tracks(files, release, disc=None):
     """Pair each file with a track of the release.
 
-    'files' is a list of (path, editable tags). Files are matched on their
-    disc and track numbers when those fit the release; otherwise, if the
-    number of files equals the number of tracks, in order. Returns a list
-    of (path, track or None, disc number, total tracks on that disc)."""
+    'files' is a list of (path, editable tags). 'disc' is the disc they
+    are from, or WHOLE_SET; None works it out (see which_disc). Files are
+    matched on their numbers when those fit; otherwise, if there are as
+    many files as tracks, in order. Returns a list of (path, track or
+    None, disc number, total tracks on that disc)."""
     media = release["media"]
-    lookup = {}
-    for medium in media:
-        for track in medium["tracks"]:
-            lookup[(medium["position"], track["position"])] = \
-                (track, medium)
-    all_tracks = [(track, medium) for medium in media
-                  for track in medium["tracks"]]
-
-    def numbers(editable):
-        disc = editable.get("discnumber") or "1"
-        track = editable.get("tracknumber") or ""
-        return (int(disc) if disc.isdigit() else 1,
-                int(track) if track.isdigit() else 0)
-
-    by_number = [lookup.get(numbers(editable)) for _path, editable in files]
-    numbered_ok = all(by_number) and \
-        len({id(m[0]) for m in by_number}) == len(files)
-
-    if numbered_ok:
-        chosen = by_number
-    elif len(files) == len(all_tracks):
-        ordered = sorted(range(len(files)), key=lambda i: (
-            numbers(files[i][1]), files[i][0]))
-        chosen = [None] * len(files)
-        for slot, index in enumerate(ordered):
-            chosen[index] = all_tracks[slot]
+    if disc is None:
+        disc = which_disc(files, release)
+    if disc != WHOLE_SET:
+        medium = next(m for m in media if m["position"] == disc)
+        chosen = [track and (track, medium)
+                  for track in _match_one_disc(files, medium)]
     else:
-        chosen = by_number      # match what we can; the rest stay as they are
+        chosen = _match_whole_set(files, media)
 
     result = []
     for (path, _editable), pair in zip(files, chosen):
@@ -355,6 +451,33 @@ def match_tracks(files, release):
             result.append((path, track, medium["position"],
                            len(medium["tracks"])))
     return result
+
+
+def _match_whole_set(files, media):
+    """Pair files with tracks from any disc, by disc and track number, or
+    in order if there are as many files as tracks."""
+    all_tracks = [(track, medium) for medium in media
+                  for track in medium["tracks"]]
+    lookup = {(medium["position"], track["position"]): (track, medium)
+              for track, medium in all_tracks}
+
+    def numbers(editable):
+        disc, track = _numbers(editable)
+        return disc or 1, track
+
+    by_number = [lookup.get(numbers(editable)) for _path, editable in files]
+    numbered_ok = all(by_number) and \
+        len({id(pair[0]) for pair in by_number}) == len(files)
+    if numbered_ok or len(files) != len(all_tracks):
+        return by_number        # match what we can; the rest stay as is
+    # Discs in folders of their own, without disc numbers, stay together.
+    ordered = sorted(range(len(files)), key=lambda i: (
+        numbers(files[i][1])[0], os.path.dirname(files[i][0]),
+        numbers(files[i][1])[1], files[i][0]))
+    chosen = [None] * len(files)
+    for pair, index in zip(all_tracks, ordered):
+        chosen[index] = pair
+    return chosen
 
 
 # Typographic characters MusicBrainz likes, and their plain keyboard forms.

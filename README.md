@@ -106,7 +106,9 @@ Working now:
   *Look Up on MusicBrainz…* (Ctrl+M). Search by barcode, or by artist and
   album; releases with the same number of tracks as your files are listed
   first. You see how your files match the release's tracks, and its
-  cover, before reviewing every change. It fills in everything
+  cover, before reviewing every change. For a set of discs ripped one at
+  a time, Spearmint works out which disc your files are from (you can
+  choose a different one). It fills in everything
   Puddletag's MusicBrainz source does, and a little more:
   - titles, artists, album artist, album, date (the original release date
     by default), composer, and track and disc numbers with totals;
