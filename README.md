@@ -33,7 +33,8 @@ Working now:
 - **Player bar** along the bottom of the window: previous, rewind 10
   seconds, play/pause, stop, fast-forward 10 seconds, next, a seek bar, shuffle,
   repeat and volume. Click the cover thumbnail to see it full size.
-- **Play queue**: drag a track by its handle (⋮⋮) to reorder, *Play Next*,
+- **Play queue**: drag a track by its handle (⋮⋮) to reorder
+  (select several, with Shift+click or Ctrl+click, to move them together), *Play Next*,
   *Add to Queue*,
   shuffle and repeat (all tracks or the current track). The queue and your
   place in it are remembered between sessions.
@@ -68,7 +69,8 @@ Working now:
     *Leave Out of Random Mix*. Whole folders can be added in the
     Preferences.
 - **Playlists**: create, rename and delete them, and add tracks from the
-  right-click menu. They are saved as ordinary `.m3u8` files.
+  right-click menu. Drag tracks to reorder them, one at a time or several
+  selected together. They are saved as ordinary `.m3u8` files.
 - **Track list columns**: track number, title, artist, album, year, genre,
   length, format and bitrate. Right-click a column heading to show or hide
   columns.

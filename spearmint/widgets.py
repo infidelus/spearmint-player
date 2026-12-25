@@ -160,13 +160,18 @@ def _keep_within(loader, width, height, size):
     loader.set_size(max(1, int(width * scale)), max(1, int(height * scale)))
 
 
+# How near the top or bottom of a list a drag starts it scrolling
+DRAG_SCROLL_EDGE = 30
+
+
 # ---- the track list -------------------------------------------------------
 
 class TrackList(Gtk.ScrolledWindow):
     """A scrolling list of tracks with Spearmint's standard columns.
 
     In 'library' mode the columns can be clicked to sort. In 'queue' and
-    'playlist' mode rows can instead be dragged to change their order.
+    'playlist' mode rows can instead be dragged to change their order,
+    one at a time or several selected together.
 
     Signals:
         track-activated(index)  a row was double-clicked or Enter pressed
@@ -203,7 +208,7 @@ class TrackList(Gtk.ScrolledWindow):
         self.view.connect("key-press-event", self._on_key_press)
         self._grip_column = None
         if mode != "library":
-            self.view.set_reorderable(True)
+            self._set_up_dragging()
             self._add_grip_column()
             self.view.connect("motion-notify-event", self._on_motion)
             self.view.connect("leave-notify-event", self._on_leave)
@@ -294,6 +299,152 @@ class TrackList(Gtk.ScrolledWindow):
         self._set_cursor(None)
         return False
 
+    # ---- dragging rows to a new position --------------------------------
+    # GTK can do this by itself (set_reorderable), but only one row at a
+    # time, so it is done here instead.
+
+    def _set_up_dragging(self):
+        view = self.view
+        targets = [Gtk.TargetEntry.new("application/x-spearmint-rows",
+                                       Gtk.TargetFlags.SAME_WIDGET, 0)]
+        view.enable_model_drag_source(Gdk.ModifierType.BUTTON1_MASK, targets,
+                                      Gdk.DragAction.MOVE)
+        view.drag_dest_set(0, targets, Gdk.DragAction.MOVE)
+        self._pressed_row = None        # a selected row that was pressed
+        self._dragged = []              # references to the rows on the move
+        self._drag_y = 0
+        self._scroll_timeout = 0
+        view.connect("button-release-event", self._on_button_release)
+        view.connect_after("drag-begin", self._on_drag_begin)
+        view.connect("drag-motion", self._on_drag_motion)
+        view.connect("drag-leave", lambda *_: self._stop_drag_scroll())
+        view.connect("drag-drop", self._on_drag_drop)
+        view.connect("drag-end", self._on_drag_end)
+        view.connect("destroy", lambda *_: self._stop_drag_scroll())
+
+    def _hold_selection(self, view, event):
+        """Pressing the mouse on one of several selected rows may be the
+        start of a drag, so keep them all selected until it is clear."""
+        self._release_selection()
+        hit = view.get_path_at_pos(int(event.x), int(event.y))
+        selection = view.get_selection()
+        modifiers = event.state & Gtk.accelerator_get_default_mod_mask()
+        if event.window == view.get_bin_window() and hit and \
+                not modifiers and selection.count_selected_rows() > 1 and \
+                selection.path_is_selected(hit[0]):
+            self._pressed_row = hit[0]
+            selection.set_select_function(lambda *_: False)
+
+    def _release_selection(self):
+        """Let the selection change again. Returns the row pressed."""
+        pressed, self._pressed_row = self._pressed_row, None
+        if pressed is not None:
+            self.view.get_selection().set_select_function(lambda *_: True)
+        return pressed
+
+    def _on_button_release(self, view, event):
+        if event.button == 1:
+            pressed = self._release_selection()
+            if pressed is not None:
+                # Only a click after all: select just that row, as usual.
+                selection = view.get_selection()
+                selection.unselect_all()
+                selection.select_path(pressed)
+        return False
+
+    def _on_drag_begin(self, _view, context):
+        self._release_selection()
+        paths = self.selected_paths()
+        self._dragged = [Gtk.TreeRowReference.new(self.store, path)
+                         for path in paths]
+        if len(paths) > 1:
+            label = Gtk.Label(label=f"{len(paths):,} tracks")
+            for side in ("start", "end", "top", "bottom"):
+                getattr(label, f"set_margin_{side}")(8)
+            frame = Gtk.Frame()
+            frame.get_style_context().add_class("background")
+            frame.add(label)
+            frame.show_all()
+            Gtk.drag_set_icon_widget(context, frame, -12, -12)
+
+    def _drop_position(self, x, y):
+        """Where rows dropped here would go, as (row, before or after)."""
+        spot = self.view.get_dest_row_at_pos(x, y)
+        if spot is None:                # the empty space under the rows
+            return Gtk.TreePath(len(self.store) - 1), \
+                Gtk.TreeViewDropPosition.AFTER
+        path, position = spot
+        if position in (Gtk.TreeViewDropPosition.AFTER,
+                        Gtk.TreeViewDropPosition.INTO_OR_AFTER):
+            return path, Gtk.TreeViewDropPosition.AFTER
+        return path, Gtk.TreeViewDropPosition.BEFORE
+
+    def _on_drag_motion(self, view, context, x, y, when):
+        if not self._dragged or not len(self.store):
+            Gdk.drag_status(context, 0, when)
+            return True
+        self._drag_y = y
+        view.set_drag_dest_row(*self._drop_position(x, y))
+        Gdk.drag_status(context, Gdk.DragAction.MOVE, when)
+        if not self._scroll_timeout and self._drag_scroll_step():
+            self._scroll_timeout = GLib.timeout_add(40, self._drag_scroll)
+        return True
+
+    def _drag_scroll_step(self):
+        """How far to scroll while dragging near the top or bottom edge:
+        the nearer the edge, the faster."""
+        _x, top = self.view.convert_bin_window_to_widget_coords(0, 0)
+        above = top + DRAG_SCROLL_EDGE - self._drag_y
+        below = self._drag_y - (self.view.get_allocated_height() -
+                                DRAG_SCROLL_EDGE)
+        if above > 0:
+            return -min(above, DRAG_SCROLL_EDGE)
+        return min(max(below, 0), DRAG_SCROLL_EDGE)
+
+    def _drag_scroll(self):
+        step = self._drag_scroll_step()
+        if not step or not len(self.store):
+            self._scroll_timeout = 0
+            return False
+        adjustment = self.get_vadjustment()
+        adjustment.set_value(adjustment.get_value() + step)
+        self.view.set_drag_dest_row(*self._drop_position(1, self._drag_y))
+        return True
+
+    def _stop_drag_scroll(self):
+        if self._scroll_timeout:
+            GLib.source_remove(self._scroll_timeout)
+            self._scroll_timeout = 0
+
+    def _on_drag_drop(self, view, context, x, y, when):
+        self._stop_drag_scroll()
+        moving = [ref.get_path().get_indices()[0] for ref in self._dragged
+                  if ref.valid() and ref.get_model() is self.store]
+        self._dragged = []
+        if moving:
+            path, position = self._drop_position(x, y)
+            before = path.get_indices()[0] + \
+                (position == Gtk.TreeViewDropPosition.AFTER)
+            self.move_rows(moving, before)
+        view.set_drag_dest_row(None, Gtk.TreeViewDropPosition.BEFORE)
+        Gtk.drag_finish(context, bool(moving), False, when)
+        return True
+
+    def _on_drag_end(self, _view, _context):
+        self._stop_drag_scroll()
+        self._dragged = []
+
+    def move_rows(self, indices, before):
+        """Move rows, keeping them in their present order, so they come
+        just before the row now at 'before' (or at the end)."""
+        moving = sorted(set(indices))
+        chosen = set(moving)
+        rest = [i for i in range(len(self.store)) if i not in chosen]
+        place = sum(1 for i in rest if i < before)
+        order = rest[:place] + moving + rest[place:]
+        if order != list(range(len(order))):
+            self.store.reorder(order)
+
     # ---- store handling -----------------------------------------------
 
     @property
@@ -349,6 +500,9 @@ class TrackList(Gtk.ScrolledWindow):
             if hit:
                 self.emit("menu-requested", event)
             return True
+        if self.mode != "library" and event.button == 1 and \
+                event.type == Gdk.EventType.BUTTON_PRESS:
+            self._hold_selection(view, event)
         return False
 
     def _on_key_press(self, view, event):
