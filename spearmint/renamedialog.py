@@ -97,8 +97,24 @@ class RenameDialog(Gtk.Dialog):
         self.notes.get_style_context().add_class("dim-label")
         box.pack_start(self.notes, False, False, 0)
 
+        self._closed = False
+        self.connect("response", self._finish_update)
+        self.connect("destroy", self._on_destroy)
         self.show_all()
         self._update()
+
+    def _finish_update(self, *_args):
+        """If the window is closed moments after a change, bring the plan
+        up to date first rather than leaving it for later."""
+        if self._timeout:
+            GLib.source_remove(self._timeout)
+            self._update()
+
+    def _on_destroy(self, *_args):
+        self._closed = True
+        if self._timeout:
+            GLib.source_remove(self._timeout)
+            self._timeout = 0
 
     # ---- building -------------------------------------------------------
 
@@ -142,6 +158,8 @@ class RenameDialog(Gtk.Dialog):
         return self.folder_combo.get_child().get_text().strip() or None
 
     def _changed(self):
+        if self._closed:
+            return
         self.file_combo.set_sensitive(self.file_check.get_active())
         self.folder_combo.set_sensitive(self.folder_check.get_active())
         if self._timeout:

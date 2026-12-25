@@ -100,6 +100,8 @@ Working now:
   can use any MusicBrainz field, e.g. `%catalognumber%`; `%year%` is
   always just the year and `%date%` the full date. Every rename is recorded in
   `~/.local/share/spearmint/rename-log.txt`.
+  *Then open Rename Files…*, under the changes you review after a
+  MusicBrainz look-up, brings this up straight after the tags are written.
 - **MusicBrainz look-up**: right-click an album (or its tracks) and choose
   *Look Up on MusicBrainz…* (Ctrl+M). Search by barcode, or by artist and
   album; releases with the same number of tracks as your files are listed

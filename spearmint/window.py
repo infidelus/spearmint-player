@@ -1406,14 +1406,16 @@ class MainWindow(Gtk.ApplicationWindow):
             self.show_message("Select some tracks (or an album) first.")
 
     def look_up(self, rows, parent=None):
-        """Look an album up on MusicBrainz, review, then write."""
+        """Look an album up on MusicBrainz, review, then write. If asked
+        to in the review, Rename Files opens afterwards. Returns what was
+        moved, as {old path: new path} (empty if nothing was)."""
         paths = list(dict.fromkeys(row[COL_PATH] for row in rows))
         files, unreadable = renamer.read_files(paths)
         if unreadable:
             self._show_error("Some files cannot be read",
                              "\n".join(unreadable[:20]))
         if not files:
-            return
+            return {}
         dialog = LookupDialog(parent or self, files, self.settings)
         chosen = None
         while dialog.run() == Gtk.ResponseType.OK:
@@ -1424,16 +1426,26 @@ class MainWindow(Gtk.ApplicationWindow):
                                  parent=dialog, kind=Gtk.MessageType.INFO)
                 continue
             review = ReviewDialog(dialog, changes, originals=dict(files))
+            rename = review.add_option(
+                "Then open Re_name Files…",
+                bool(self.settings.get("rename_after_lookup")),
+                "After writing the tags, choose whether to rename the files "
+                "and folders to match them. Nothing is renamed until you "
+                "have seen the preview.")
             confirmed = review.run() == Gtk.ResponseType.OK
             corrected = review.changes()
+            self.settings.set("rename_after_lookup", rename.get_active())
             review.destroy()
             if confirmed and corrected:
                 chosen = (corrected, dialog.cover)
                 break
         dialog.destroy()
         self.settings.save()
-        if chosen:
-            self._write_tag_changes(*chosen)
+        if chosen and self._write_tag_changes(*chosen) and \
+                self.settings.get("rename_after_lookup"):
+            return self._rename_paths([path for path, _tags in files],
+                                      parent)
+        return {}
 
     def set_cover_from_file(self, rows):
         """Use an image of your own as the cover."""
@@ -1487,22 +1499,27 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def rename_tracks(self, rows):
         """Rename files and/or album folders from a pattern."""
-        paths = list(dict.fromkeys(row[COL_PATH] for row in rows))
+        self._rename_paths(list(dict.fromkeys(
+            row[COL_PATH] for row in rows)))
+
+    def _rename_paths(self, paths, parent=None):
+        """Show Rename Files for some paths and carry it out. Returns what
+        was moved, as {old path: new path}."""
         files, unreadable = renamer.read_files(paths)
         if unreadable:
             self._show_error("Some files cannot be read",
-                             "\n".join(unreadable[:20]))
+                             "\n".join(unreadable[:20]), parent=parent)
         if not files:
-            return
+            return {}
         roots = self.settings.get("music_folders") or []
-        dialog = RenameDialog(self, files, self.settings, roots)
+        dialog = RenameDialog(parent or self, files, self.settings, roots)
         plan = None
         if dialog.run() == Gtk.ResponseType.OK:
             dialog.remember_patterns()
             plan = dialog.plan
         dialog.destroy()
         if not plan or not plan.has_changes or plan.problems:
-            return
+            return {}
 
         moved, failures = renamer.carry_out(plan, keep_folders=roots)
         self.library.rename_paths(moved)
@@ -1516,7 +1533,9 @@ class MainWindow(Gtk.ApplicationWindow):
         if failures:
             self._show_error("Some files could not be renamed",
                              "\n".join(failures[:20]) + "\n\nA record of "
-                             "every rename is kept in " + renamer.RENAME_LOG)
+                             "every rename is kept in " + renamer.RENAME_LOG,
+                             parent=parent)
+        return moved
 
     def _after_files_moved(self, moved):
         """Point the queue, player and lists at the files' new names."""
@@ -1670,6 +1689,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 return
 
     def _write_tag_changes(self, changes, cover_data=None):
+        """Write reviewed changes. Returns True if every one succeeded."""
         # A file that is playing is stopped while it is rewritten, then
         # carries on from the same point.
         resume = None
@@ -1727,6 +1747,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self._show_error(
                 f"{len(failures):,} file{'s' if len(failures) != 1 else ''}"
                 " could not be changed", "\n".join(failures[:20]))
+        return not failures
 
     def _after_tags_changed(self, paths):
         """Show new tags everywhere: library, queue, playlist, player bar
@@ -3117,6 +3138,12 @@ class MainWindow(Gtk.ApplicationWindow):
                 [t["path"] for t in tracks])
             return found[0][2] if found else []
 
+        def look_up(tracks, parent):
+            moved = self.look_up([track_to_row(t) for t in tracks],
+                                 parent=parent)
+            for track in tracks:        # the files may have been renamed
+                track["path"] = renamer.map_path(track["path"], moved)
+
         def ignore(folder):
             ignored = list(self.settings.get("tagging_ignored_folders") or [])
             if folder not in ignored:
@@ -3127,8 +3154,7 @@ class MainWindow(Gtk.ApplicationWindow):
         dialog = AlbumsNeedingTagsDialog(
             self, albums, self.settings.get("music_folders") or [],
             types.SimpleNamespace(
-                look_up=lambda tracks, parent: self.look_up(
-                    [track_to_row(t) for t in tracks], parent=parent),
+                look_up=look_up,
                 edit=lambda tracks, parent: self.edit_tags(
                     [track_to_row(t) for t in tracks], parent=parent),
                 ignore=ignore, recheck=recheck))

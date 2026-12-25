@@ -50,6 +50,7 @@ DEFAULTS = {
     "rename_folder_patterns": [],
     "rename_files": True,
     "rename_folders": False,
+    "rename_after_lookup": True,  # open Rename Files after a look-up
     "cover_embed": True,
     "cover_save_folder": True,
     "cover_folder_name": "folder",

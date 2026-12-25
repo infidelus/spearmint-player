@@ -19,7 +19,8 @@ from spearmint.renamer import music_folder_for  # noqa: E402
 
 
 class AlbumsNeedingTagsDialog(Gtk.Dialog):
-    """'actions' supplies look_up(tracks, parent), edit(tracks, parent),
+    """'actions' supplies look_up(tracks, parent), which updates the
+    tracks' paths if their files were renamed, edit(tracks, parent),
     ignore(folder) and recheck(tracks) -> missing list (empty if fixed)."""
 
     def __init__(self, parent, albums, roots, actions):
@@ -125,6 +126,9 @@ class AlbumsNeedingTagsDialog(Gtk.Dialog):
         missing = self.actions.recheck(tracks)
         following = self._following(folder)
         if missing:
+            # The album may have moved, if it was renamed after a look-up.
+            del self.albums[folder]
+            folder = os.path.dirname(tracks[0]["path"])
             self.albums[folder] = (tracks, missing)
             self._fill(select=folder)
         else:

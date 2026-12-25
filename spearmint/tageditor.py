@@ -642,6 +642,15 @@ class ReviewDialog(Gtk.Dialog):
         self._update_heading()
         self.show_all()
 
+    def add_option(self, label, active, tooltip):
+        """Add a tick box under the table, and return it."""
+        check = Gtk.CheckButton.new_with_mnemonic(label)
+        check.set_active(active)
+        check.set_tooltip_text(tooltip)
+        self.get_content_area().pack_start(check, False, False, 0)
+        check.show()
+        return check
+
     @staticmethod
     def _weight(old, new):
         return Pango.Weight.BOLD if old != new else Pango.Weight.NORMAL
