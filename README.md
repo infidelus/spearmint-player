@@ -92,7 +92,8 @@ Working now:
   touched (cover art and other tags are kept).
 - **Renaming from a pattern**, Puddletag-style: right-click tracks and
   choose *Rename Files…* (or F2). For example `$num(%track%,2) - %title%`
-  for file names and `%albumartist%/%album%` for album folders. A live
+  for file names and `%albumartist%/%album%` for album folders (add
+  `/disc %discnumber%` to give each disc of a set its own folder). A live
   preview shows every change; clashes, and anything that would move files
   out of your music folder, are caught before anything happens. Cover
   images and other files move with their album folder, and the library,

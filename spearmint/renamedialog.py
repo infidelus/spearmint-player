@@ -24,7 +24,8 @@ HELP_TEXT = (
     "$if(%disc%,yes,no)\n"
     "<b>Folders:</b> each / is one folder level, counted up from the file. "
     "%albumartist%/%album% renames the album folder and the artist folder "
-    "above it.\n"
+    "above it. End with /disc %discnumber% to put each disc in a folder "
+    "of its own inside the album folder.\n"
     "The file extension is kept, and the characters / \\ * ? \" | : are "
     "removed from names."
 )
@@ -40,7 +41,7 @@ class RenameDialog(Gtk.Dialog):
                          transient_for=parent, modal=True)
         self.files = files
         self.settings = settings
-        self.roots = [r.rstrip("/") for r in roots]
+        self.roots = renamer.with_real_paths(roots)
         self.plan = None
         self._timeout = 0
         self.set_default_size(860, 560)

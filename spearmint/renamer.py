@@ -24,6 +24,12 @@ level, counted upwards from the file, just as in Puddletag: with
 %albumartist%/%album% the album folder becomes %album% and the folder
 above it becomes %albumartist%.
 
+Disc folders are the exception. If the last level is only a disc number, as
+in %albumartist%/%album%/disc %discnumber%, and the file is not in a disc
+folder yet, one is added inside the album folder rather than every name
+moving up a level. Likewise, a pattern without a disc level takes files out
+of the disc folder they are in.
+
 Characters that cannot (or should not) appear in names - / \\ * ? " | :
 - are removed.
 """
@@ -200,6 +206,45 @@ class Plan:
         return bool(self.folder_moves or self.file_moves)
 
 
+def with_real_paths(roots):
+    """The music folders, and where they really are if they are reached
+    through a link (the library stores files' real paths)."""
+    roots = [root.rstrip("/") for root in roots]
+    return list(dict.fromkeys(
+        roots + [os.path.realpath(root) for root in roots]))
+
+
+DISC_FOLDER = re.compile(r"^(?:cd|disc|disk)[\s_-]*\d+\b", re.IGNORECASE)
+
+
+def _is_disc_level(part):
+    """True if a folder level of a pattern is only a disc number."""
+    fields = set(re.findall(r"%(\w+)%", part))
+    return bool(fields & {"discnumber", "disc"}) and \
+        fields <= {"discnumber", "disc", "disctotal"}
+
+
+def _levels_replaced(folder, folder_parts, values):
+    """How many folders above a file the pattern replaces. One for each
+    level, except that a disc folder is added or taken away as needed."""
+    current = os.path.basename(folder)
+    in_disc = bool(DISC_FOLDER.match(current)) and \
+        current != safe_name(values.get("album") or "")
+    wants_disc = _is_disc_level(folder_parts[-1])
+    return len(folder_parts) + (in_disc and not wants_disc) - \
+        (wants_disc and not in_disc)
+
+
+def _other_music(folder, chosen):
+    """True if a folder holds music files that are not being renamed."""
+    try:
+        return any(tags.is_audio_file(name) and
+                   os.path.join(folder, name) not in chosen
+                   for name in os.listdir(folder))
+    except OSError:
+        return False
+
+
 def music_folder_for(path, roots):
     """The music folder (from Preferences) that a file is in, or None."""
     for root in sorted(roots, key=len, reverse=True):
@@ -235,19 +280,25 @@ def plan_rename(files, file_pattern=None, folder_pattern=None,
                 if not all(names):
                     raise PatternError("A folder name would be empty – "
                                        "check the tags.")
+                if _is_disc_level(folder_parts[-1]) and \
+                        not values.get("discnumber"):
+                    raise PatternError("This file has no disc number for "
+                                       "the disc folder.")
                 levels = folder.rstrip("/").split("/")
+                replaced = _levels_replaced(folder, folder_parts, values)
+                root = music_folder_for(path, roots)
                 # Never rename the top of the file system or home folder.
-                if len(levels) - len(names) < 3:
+                if len(levels) - replaced < (1 if root else 3):
                     raise PatternError("The folder pattern has more levels "
                                        "than this file's folders.")
-                new_folder = "/".join(levels[:-len(names)] + names)
-                root = music_folder_for(path, roots)
+                new_folder = "/".join(levels[:len(levels) - replaced] +
+                                      names)
                 if root and new_folder != root and \
                         not new_folder.startswith(root + "/"):
                     depth = len(folder[len(root):].strip("/").split("/"))
                     raise PatternError(
                         f"Would leave your music folder: the pattern has "
-                        f"{len(names)} folder levels but this file is only "
+                        f"{replaced} folder levels but this file is only "
                         f"{depth} folder{'s' if depth != 1 else ''} deep "
                         f"inside {root}.")
         except PatternError as error:
@@ -266,7 +317,21 @@ def plan_rename(files, file_pattern=None, folder_pattern=None,
     for folder, destinations in by_folder.items():
         destination = next(iter(destinations))
         if len(destinations) == 1 and destination != folder:
-            if exists(destination) and \
+            into_disc = DISC_FOLDER.match(os.path.basename(destination)) \
+                and not DISC_FOLDER.match(os.path.basename(folder))
+            if into_disc and (_inside(destination, folder) or
+                              _other_music(folder, targets)):
+                # A new disc folder: only these tracks go into it.
+                plan.notes.append(
+                    f"The tracks are moved into “{destination}”; any other "
+                    f"files, such as a cover image, stay in “{folder}”.")
+            elif destination in renamed_folders.values():
+                # Another folder is becoming this one: join it there.
+                plan.notes.append(
+                    f"The files in “{folder}” are moved into "
+                    f"“{destination}” with the others; any other files "
+                    f"stay put.")
+            elif exists(destination) and \
                     os.path.realpath(destination) != os.path.realpath(folder):
                 # The folder already exists: move the files into it.
                 plan.notes.append(
