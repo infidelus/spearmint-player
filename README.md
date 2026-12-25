@@ -245,6 +245,9 @@ To update to the latest version later:
 git -C ~/Applications/spearmint-player pull
 ```
 
+Then quit Spearmint (from the tray icon, if it has one) and start it again.
+*Help → About* shows the build number, which goes up with every change.
+
 The first time you start Spearmint it asks for your music folder. The first
 scan of a large library takes a few minutes; music appears as it is found.
 You can add more folders in *Edit → Preferences*.

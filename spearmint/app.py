@@ -17,6 +17,8 @@ USAGE = """Usage: spearmint [--play | --enqueue | --play-next] [FILE or FOLDER..
   --play, -p        play the files, replacing the queue (the default)
   --enqueue, -e     add the files to the end of the queue
   --play-next, -n   play the files after the current track
+  --version, -v     show the build number (of the copy that is running,
+                    if Spearmint is already open)
   --help, -h        show this message
 """
 
@@ -30,7 +32,7 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
-from spearmint import APP_ID, APP_NAME  # noqa: E402
+from spearmint import APP_ID, APP_NAME, BUILD  # noqa: E402
 from spearmint.config import Settings  # noqa: E402
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(
@@ -90,6 +92,9 @@ class SpearmintApp(Gtk.Application):
                 mode = "next"
             elif argument in ("--help", "-h"):
                 command_line.print_literal(USAGE)
+                return 0
+            elif argument in ("--version", "-v"):
+                command_line.print_literal(f"{APP_NAME} build {BUILD}\n")
                 return 0
             elif argument.startswith("-") and argument != "-":
                 command_line.printerr_literal(

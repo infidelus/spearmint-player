@@ -3316,10 +3316,10 @@ class MainWindow(Gtk.ApplicationWindow):
     # =====================================================================
 
     def show_about(self):
-        from spearmint import APP_DESCRIPTION, APP_WEBSITE, __version__
+        from spearmint import APP_DESCRIPTION, APP_WEBSITE, BUILD
         dialog = Gtk.AboutDialog(transient_for=self, modal=True)
         dialog.set_program_name(APP_NAME)
-        dialog.set_version(__version__)
+        dialog.set_version(f"Build {BUILD}")
         dialog.set_comments(APP_DESCRIPTION)
         dialog.set_website(APP_WEBSITE)
         dialog.set_website_label("Spearmint on GitHub")

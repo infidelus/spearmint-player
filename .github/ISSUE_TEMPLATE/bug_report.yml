@@ -38,11 +38,9 @@ body:
   - type: input
     id: version
     attributes:
-      label: Spearmint version
-      description: |
-        In a terminal, run `git -C ~/Applications/spearmint-player log -1 --format="%h %cd" --date=short`
-        (change the path if you put Spearmint somewhere else).
-      placeholder: "4ad4059 2026-12-10"
+      label: Spearmint build
+      description: The build number shown in Help → About.
+      placeholder: "Build 45"
     validations:
       required: true
 
