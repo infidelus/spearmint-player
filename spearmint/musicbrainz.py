@@ -509,6 +509,8 @@ def track_values(release, track, disc, tracks_on_disc, settings=None):
     date = release.get("date") or ""
     if get("mb_original_year", True) and release.get("original_date"):
         date = release["original_date"]
+    if not get("mb_full_date", False):
+        date = date[:4]                 # 1969-09-26 becomes 1969
     medium = next((m for m in release["media"] if m["position"] == disc),
                   {})
     values = {

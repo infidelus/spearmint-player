@@ -56,6 +56,7 @@ DEFAULTS = {
     "cover_folder_name": "folder",
     "cover_size": 1200,
     "mb_original_year": True,
+    "mb_full_date": False,        # Year gets just the year, not the date
     "mb_only_empty": False,
     "mb_plain_punctuation": True,
     "lyrics_embed_synced": True,

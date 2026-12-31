@@ -101,7 +101,8 @@ Working now:
   images and other files move with their album folder, and the library,
   playlists and queue follow the files. Besides the fields above, patterns
   can use any MusicBrainz field, e.g. `%catalognumber%`; `%year%` is
-  always just the year and `%date%` the full date. Every rename is recorded in
+  always just the year, `%date%` is Year exactly as it is stored and
+  `%originaldate%` is the full original date. Every rename is recorded in
   `~/.local/share/spearmint/rename-log.txt`.
   *Then open Rename Files…*, under the changes you review after a
   MusicBrainz look-up, brings this up straight after the tags are written.
@@ -113,8 +114,9 @@ Working now:
   a time, Spearmint works out which disc your files are from (you can
   choose a different one). It fills in everything
   Puddletag's MusicBrainz source does, and a little more:
-  - titles, artists, album artist, album, date (the original release date
-    by default), composer, and track and disc numbers with totals;
+  - titles, artists, album artist, album, year (of the original release by
+    default; *Edit → Preferences* can put the full date there instead),
+    composer, and track and disc numbers with totals;
   - release details: original date, country, status, type, packaging,
     label, catalogue number, barcode, ASIN and format (CD, vinyl…);
   - track details: ISRC, when the recording was first released, and its

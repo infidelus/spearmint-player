@@ -197,6 +197,9 @@ class PreferencesDialog(Gtk.Dialog):
             "Use the _original release date (e.g. 1969 rather than the "
             "date of a reissue)", "mb_original_year"), False, False, 0)
         covers.pack_start(self._check(
+            "Put the full date in Year (1969-09-26), not just the year",
+            "mb_full_date"), False, False, 0)
+        covers.pack_start(self._check(
             "Add the release's _comment to the album name, e.g. "
             "“Abbey Road (2019 mix)”", "mb_album_disambiguation"),
             False, False, 0)
