@@ -360,7 +360,7 @@ class Scanner(threading.Thread):
     def run(self):
         summary = {"added": 0, "updated": 0, "removed": 0, "failed": 0,
                    "added_paths": [], "removed_paths": [],
-                   "skipped_folders": []}
+                   "skipped_folders": [], "bad_names": []}
         try:
             self._scan(summary)
         except Exception as error:      # never let the thread die silently
@@ -383,8 +383,17 @@ class Scanner(threading.Thread):
                     return
                 dirs[:] = [d for d in dirs if not d.startswith(".")]
                 for name in names:
-                    if tags.is_audio_file(name):
-                        files.append(os.path.join(root, name))
+                    if not tags.is_audio_file(name):
+                        continue
+                    path = os.path.join(root, name)
+                    try:
+                        path.encode()
+                    except UnicodeEncodeError:
+                        # A name that is not valid text (from an old or
+                        # foreign system) cannot be stored in the library.
+                        summary["bad_names"].append(path)
+                        continue
+                    files.append(path)
             if files:
                 usable_folders.append(folder)
                 found.extend(files)

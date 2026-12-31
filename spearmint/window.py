@@ -3060,6 +3060,14 @@ class MainWindow(Gtk.ApplicationWindow):
                      (("added", "added"), ("updated", "updated"),
                       ("removed", "removed")) if summary[key]]
             self.show_message("Library updated: " + ", ".join(parts) + ".")
+        if summary.get("bad_names"):
+            count = len(summary["bad_names"])
+            print("Spearmint: file names that are not valid text: " +
+                  ", ".join(ascii(p) for p in summary["bad_names"]))
+            self.show_message(
+                f"{count:,} file{'s' if count != 1 else ''} could not be "
+                f"added because of odd characters in the file name.",
+                seconds=15)
         for folder in summary.get("skipped_folders", []):
             self.show_message(
                 f"No music found in {folder} – is the drive or server "
